@@ -139,88 +139,62 @@ jobs:
           fi
           echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
+      - name: Checkout trusted dist-tag tooling
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release-npm-beta-floor.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Read the release tag's core and plugin package inventory
+        uses: actions/checkout@v7
+        with:
+          repository: openclaw/openclaw
+          ref: refs/tags/${{ inputs.tag }}
+          path: source
+          persist-credentials: false
+          sparse-checkout: |
+            /package.json
+            /scripts/lib/npm-core-release-packages.json
+            /packages/*/package.json
+            /extensions/*/package.json
+          sparse-checkout-cone-mode: false
+
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Validate public beta tag exists
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          if ! git ls-remote --exit-code "https://github.com/${OPENCLAW_REPOSITORY}.git" "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}" >/dev/null; then
-            echo "Public release tag ${RELEASE_TAG} not found in ${OPENCLAW_REPOSITORY}." >&2
-            exit 1
-          fi
-
-      - name: Validate npm version and selectors
-        env:
-          RELEASE_VERSION: ${{ env.RELEASE_VERSION }}
-        run: |
-          set -euo pipefail
-          if ! npm view --prefer-online "openclaw@${RELEASE_VERSION}" version >/dev/null 2>&1; then
-            echo "openclaw@${RELEASE_VERSION} is not published on npm." >&2
-            exit 1
-          fi
-          beta_version="$(npm view --prefer-online openclaw dist-tags.beta)"
-          latest_version="$(npm view --prefer-online openclaw dist-tags.latest)"
-          echo "Current beta dist-tag: ${beta_version}"
-          echo "Current latest dist-tag: ${latest_version}"
-          RELEASE_VERSION="${RELEASE_VERSION}" BETA_VERSION="${beta_version}" LATEST_VERSION="${latest_version}" node --input-type=module -e '
-            const parse = (v) => {
-              const m = /^(\d+)\.(\d+)\.(\d+)(?:-(?:beta\.(\d+)|(\d+)))?$/.exec(v);
-              if (!m) throw new Error(`unsupported version: ${v}`);
-              return { core: [m[1], m[2], m[3]].map(BigInt), beta: m[4] === undefined ? undefined : BigInt(m[4]), fix: BigInt(m[5] ?? 0) };
-            };
-            const cmp = (l, r) => {
-              const a = parse(l), b = parse(r);
-              for (let i = 0; i < 3; i++) if (a.core[i] !== b.core[i]) return a.core[i] < b.core[i] ? -1 : 1;
-              if (a.beta !== undefined && b.beta === undefined) return -1;
-              if (a.beta === undefined && b.beta !== undefined) return 1;
-              if (a.beta !== undefined && a.beta !== b.beta) return a.beta < b.beta ? -1 : 1;
-              return a.fix === b.fix ? 0 : a.fix < b.fix ? -1 : 1;
-            };
-            const { RELEASE_VERSION: target, BETA_VERSION: beta, LATEST_VERSION: latest } = process.env;
-            if (cmp(target, latest) <= 0) throw new Error(`openclaw@${target} is not newer than latest ${latest}; leave beta to the beta floor.`);
-            if (beta && cmp(beta, target) > 0) throw new Error(`npm beta already points at newer ${beta}; refusing to move it back to ${target}.`);
-          '
-
-      - name: Point beta at the prerelease
+      - name: Point beta at the prerelease for core and published plugins
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_VERSION: ${{ env.RELEASE_VERSION }}
         run: |
           set -euo pipefail
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            echo "Missing NPM_TOKEN secret." >&2
+            exit 1
+          fi
           npm_userconfig="$(mktemp)"
           trap 'rm -f "${npm_userconfig}"' EXIT
           chmod 0600 "${npm_userconfig}"
           printf '//registry.npmjs.org/:_authToken=%s\n' "${NODE_AUTH_TOKEN}" > "${npm_userconfig}"
-          NPM_CONFIG_USERCONFIG="${npm_userconfig}" npm dist-tag add "openclaw@${RELEASE_VERSION}" beta
-          for attempt in $(seq 1 20); do
-            current_beta="$(npm view --prefer-online openclaw dist-tags.beta)"
-            if [[ "${current_beta}" == "${RELEASE_VERSION}" ]]; then
-              echo "npm beta now points at openclaw@${RELEASE_VERSION}."
-              exit 0
-            fi
-            sleep 15
-          done
-          echo "npm beta points at ${current_beta}, expected ${RELEASE_VERSION} after the update." >&2
-          exit 1
-
-      - name: Summarize beta selector repair
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          RELEASE_VERSION: ${{ env.RELEASE_VERSION }}
-        run: |
-          set -euo pipefail
+          export NPM_CONFIG_USERCONFIG="${npm_userconfig}"
+          export NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
+          unset NODE_AUTH_TOKEN
+          npm whoami >/dev/null
           {
-            echo "## npm dist-tag output"
+            echo "## npm beta prerelease selector"
             echo
-            echo "- Mode: \`set_beta_prerelease\`"
-            echo "- Release tag: \`${RELEASE_TAG}\`"
-            echo "- Result: npm \`beta\` now points at \`${RELEASE_VERSION}\`; \`latest\` was not changed"
+            echo "- Release tag: \`${RELEASE_TAG}\`; \`latest\` is never written"
+            echo
+            echo '```text'
           } >> "$GITHUB_STEP_SUMMARY"
+          rc=0
+          node scripts/release-npm-beta-floor.mjs source --prerelease "${RELEASE_VERSION}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
   promote_beta_to_latest:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'promote_beta_to_latest' }}

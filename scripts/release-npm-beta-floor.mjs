@@ -56,6 +56,23 @@ export function betaFloorTarget(tags) {
     : undefined;
 }
 
+export function prereleaseBetaTarget(tags, version) {
+  if (!tags || typeof tags !== "object" || Array.isArray(tags)) {
+    throw new Error("npm dist-tags must be an object.");
+  }
+  const parsed = parseVersion(version);
+  if (parsed.prerelease.length === 0) throw new Error(`${version} is not a prerelease.`);
+  for (const [channel, value] of [["target", version], ["latest", tags.latest], ["beta", tags.beta]]) {
+    if (value !== undefined && parseVersion(value).core[2] >= 33n) {
+      throw new Error(`npm ${channel} must use a release with patch below 33.`);
+    }
+  }
+  if (tags.latest !== undefined && compareVersions(version, tags.latest) <= 0) {
+    throw new Error(`${version} is not newer than latest ${tags.latest}.`);
+  }
+  return tags.beta !== undefined && compareVersions(tags.beta, version) >= 0 ? undefined : version;
+}
+
 function npm(args) {
   return execFileSync("npm", args, {
     encoding: "utf8",
@@ -91,10 +108,10 @@ const READBACK_DELAY_MS = 3_000;
 
 // A successful dist-tag mutation can lag the registry's read path by several
 // seconds (observed live on 2026-09-10), so verify convergence within a bounded window.
-async function readConvergedTags(packageName) {
+async function readConvergedTags(packageName, converged) {
   for (let attempt = 1; ; attempt++) {
     const tags = readTags(packageName);
-    if (tags?.latest !== undefined && betaFloorTarget(tags) === undefined) return tags;
+    if (tags !== undefined && converged(tags)) return tags;
     if (attempt === READBACK_ATTEMPTS)
       throw new Error("beta floor did not converge after mutation.");
     await new Promise((resolve) => setTimeout(resolve, READBACK_DELAY_MS));
@@ -159,12 +176,42 @@ function packageNames(sourceDir) {
   return [...packages].sort();
 }
 
+function isPublished(packageName, version) {
+  try {
+    return npm(["view", `${packageName}@${version}`, "version", "--json", "--prefer-online"]) === JSON.stringify(version);
+  } catch (error) {
+    if (packageName !== "openclaw" && /E404/.test(`${error.stdout ?? ""}${error.stderr ?? ""}`)) return false;
+    throw error;
+  }
+}
+
+async function pointBetaAtPrerelease(packageName, version) {
+  if (!isPublished(packageName, version)) {
+    if (packageName === "openclaw") throw new Error(`openclaw@${version} is not published.`);
+    console.log(`${packageName}: ${version} not published; skipped`);
+    return;
+  }
+  const tags = readTags(packageName) ?? {};
+  if (prereleaseBetaTarget(tags, version) === undefined) {
+    console.log(`${packageName}: beta=${tags.beta} >= ${version}; unchanged`);
+    return;
+  }
+  npm(["dist-tag", "add", `${packageName}@${version}`, "beta"]);
+  await readConvergedTags(packageName, (current) => current.beta === version);
+  console.log(`${packageName}: beta ${tags.beta ?? "<missing>"} -> ${version}`);
+}
+
 async function main() {
-  if (process.argv.length !== 3)
-    throw new Error("Usage: node scripts/release-npm-beta-floor.mjs <source-dir>");
+  const [sourceDir, flag, prerelease, ...rest] = process.argv.slice(2);
+  if (sourceDir === undefined || rest.length > 0 || (flag !== undefined && (flag !== "--prerelease" || prerelease === undefined)))
+    throw new Error("Usage: node scripts/release-npm-beta-floor.mjs <source-dir> [--prerelease <version>]");
   const failures = [];
-  for (const packageName of packageNames(process.argv[2])) {
+  for (const packageName of packageNames(sourceDir)) {
     try {
+      if (prerelease !== undefined) {
+        await pointBetaAtPrerelease(packageName, prerelease);
+        continue;
+      }
       const tags = readTags(packageName);
       if (tags === undefined || tags.latest === undefined) {
         if (packageName === "openclaw") throw new Error("npm latest is missing.");
@@ -177,7 +224,10 @@ async function main() {
         continue;
       }
       npm(["dist-tag", "add", `${packageName}@${target}`, "beta"]);
-      await readConvergedTags(packageName);
+      await readConvergedTags(
+        packageName,
+        (current) => current.latest !== undefined && betaFloorTarget(current) === undefined,
+      );
       console.log(`${packageName}: beta ${tags.beta ?? "<missing>"} -> ${target}`);
     } catch (error) {
       failures.push(`${packageName}: ${error.message}`);

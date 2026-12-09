@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { betaFloorTarget } from "../scripts/release-npm-beta-floor.mjs";
+import { betaFloorTarget, prereleaseBetaTarget } from "../scripts/release-npm-beta-floor.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/release-npm-beta-floor.mjs", import.meta.url));
 
@@ -71,6 +71,17 @@ if (args[0] === "view" && args[2] === "dist-tags" && args.includes("--json")) {
   process.stdout.write(JSON.stringify(state.shape === "array" ? [tags] : tags));
   process.exit(0);
 }
+if (args[0] === "view" && args[2] === "version" && args.includes("--json")) {
+  const at = args[1].lastIndexOf("@");
+  const name = args[1].slice(0, at);
+  const version = args[1].slice(at + 1);
+  if (!state.registry[name]) {
+    process.stderr.write("npm error code E404\\n");
+    process.exit(1);
+  }
+  if ((state.published?.[name] || []).includes(version)) process.stdout.write(JSON.stringify(version));
+  process.exit(0);
+}
 if (args[0] === "dist-tag" && args[1] === "add" && args[3] === "beta") {
   const at = args[2].lastIndexOf("@");
   const name = args[2].slice(0, at);
@@ -117,6 +128,8 @@ const CORE_MANIFESTS = {
 
 function runFloor({
   registry,
+  published,
+  prerelease,
   shape = "object",
   failAdd,
   staleReadback,
@@ -165,13 +178,13 @@ function runFloor({
     const statePath = join(root, "state.json");
     writeFileSync(
       statePath,
-      JSON.stringify({ registry, shape, failAdd, staleReadback, staleReads }),
+      JSON.stringify({ registry, published, shape, failAdd, staleReadback, staleReads }),
     );
     const callsPath = join(root, "calls.log");
     writeFileSync(callsPath, "");
     const result = { code: 0, stdout: "", stderr: "" };
     try {
-      result.stdout = execFileSync(process.execPath, [SCRIPT, source], {
+      result.stdout = execFileSync(process.execPath, [SCRIPT, source, ...(prerelease ? ["--prerelease", prerelease] : [])], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         env: {
@@ -346,4 +359,73 @@ test("rejects extended-stable versions on latest or beta before any tag write", 
   }
   assert.equal(betaFloorTarget({ latest: "2026.9.32", beta: "2026.9.31" }), "2026.9.32");
   assert.equal(betaFloorTarget({ latest: "2026.9.32-1", beta: "2026.9.31" }), "2026.9.32-1");
+});
+
+test("prereleaseBetaTarget only moves beta forward to a prerelease newer than latest", () => {
+  const tags = { latest: "2026.12.6", beta: "2026.12.6" };
+  assert.equal(prereleaseBetaTarget(tags, "2026.12.9-beta.1"), "2026.12.9-beta.1");
+  assert.equal(prereleaseBetaTarget({ latest: "2026.12.6" }, "2026.12.9-beta.1"), "2026.12.9-beta.1");
+  assert.equal(prereleaseBetaTarget({}, "2026.12.9-beta.1"), "2026.12.9-beta.1");
+  assert.equal(prereleaseBetaTarget({ ...tags, beta: "2026.12.9-beta.1" }, "2026.12.9-beta.1"), undefined);
+  assert.equal(prereleaseBetaTarget({ ...tags, beta: "2026.12.9-beta.2" }, "2026.12.9-beta.1"), undefined);
+  assert.throws(() => prereleaseBetaTarget(tags, "2026.12.6-beta.3"), /not newer than latest/);
+  assert.throws(() => prereleaseBetaTarget({ latest: "2026.12.9" }, "2026.12.9-beta.1"), /not newer than latest/);
+  assert.throws(() => prereleaseBetaTarget(tags, "2026.12.9"), /not a prerelease/);
+  assert.throws(() => prereleaseBetaTarget(tags, "2026.12.33-beta.1"), /patch below 33/);
+});
+
+test("points beta at a prerelease across core and published plugins from the inventory", () => {
+  const result = runFloor({
+    prerelease: "2026.9.4-beta.1",
+    registry: {
+      openclaw: { latest: "2026.9.3", beta: "2026.9.3" },
+      "@openclaw/ai": { latest: "2026.9.3", beta: "2026.9.4-beta.1" },
+      "@openclaw/gateway-protocol": { latest: "2026.9.3", beta: "2026.9.4-beta.2" },
+      "@openclaw/alpha": { latest: "2026.9.3", beta: "2026.9.3" },
+      "@openclaw/bravo": { latest: "2026.9.3", beta: "2026.9.3" },
+      "@openclaw/deferred": { latest: "2026.9.3", beta: "2026.9.3" },
+    },
+    published: {
+      openclaw: ["2026.9.4-beta.1"],
+      "@openclaw/ai": ["2026.9.4-beta.1"],
+      "@openclaw/gateway-protocol": ["2026.9.4-beta.1", "2026.9.4-beta.2"],
+      "@openclaw/alpha": ["2026.9.4-beta.1"],
+      "@openclaw/deferred": ["2026.9.4-beta.1"],
+    },
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.registry.openclaw.beta, "2026.9.4-beta.1");
+  assert.equal(result.registry["@openclaw/alpha"].beta, "2026.9.4-beta.1");
+  assert.equal(result.registry["@openclaw/gateway-protocol"].beta, "2026.9.4-beta.2");
+  assert.equal(result.registry["@openclaw/bravo"].beta, "2026.9.3");
+  assert.equal(result.registry["@openclaw/deferred"].beta, "2026.9.3");
+  assert.deepEqual(
+    result.calls.filter((call) => call.startsWith("dist-tag ")),
+    ["dist-tag add @openclaw/alpha@2026.9.4-beta.1 beta", "dist-tag add openclaw@2026.9.4-beta.1 beta"],
+  );
+  assert.ok(result.calls.every((call) => !/ latest$/.test(call)));
+  for (const line of [
+    "@openclaw/ai: beta=2026.9.4-beta.1 >= 2026.9.4-beta.1; unchanged",
+    "@openclaw/alpha: beta 2026.9.3 -> 2026.9.4-beta.1",
+    "@openclaw/bravo: 2026.9.4-beta.1 not published; skipped",
+    "@openclaw/gateway-protocol: beta=2026.9.4-beta.2 >= 2026.9.4-beta.1; unchanged",
+    "openclaw: beta 2026.9.3 -> 2026.9.4-beta.1",
+  ]) {
+    assert.match(result.stdout, new RegExp(`^${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+  }
+});
+
+test("fails the prerelease run when core is not published at that version", () => {
+  const result = runFloor({
+    prerelease: "2026.9.4-beta.1",
+    registry: {
+      openclaw: { latest: "2026.9.3", beta: "2026.9.3" },
+      "@openclaw/alpha": { latest: "2026.9.3", beta: "2026.9.3" },
+    },
+    published: { "@openclaw/alpha": ["2026.9.4-beta.1"] },
+  });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /^openclaw: openclaw@2026\.9\.4-beta\.1 is not published\.$/m);
+  assert.equal(result.registry["@openclaw/alpha"].beta, "2026.9.4-beta.1");
+  assert.equal(result.registry.openclaw.beta, "2026.9.3");
 });
