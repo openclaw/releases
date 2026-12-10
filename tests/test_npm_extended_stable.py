@@ -272,6 +272,30 @@ class RegularChannelAdmissionTests(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, allowed, result.stderr)
                 self.assertEqual((root / 'git-called').exists(), allowed)
 
+    def test_beta_floor_defers_while_a_publish_is_in_flight(self):
+        job = WORKFLOW.split('\n  sync_beta_to_stable:\n', 1)[1].split('\n  set_beta_prerelease:', 1)[0]
+        later = job.split('      - name: Defer while an OpenClaw npm publish is in flight\n', 1)[1].split('\n      - name: ')[1:]
+        self.assertEqual(len(later), 5)
+        for step in later:
+            self.assertIn("if: steps.publish_activity.outputs.deferred != 'true'", step)
+        fake_gh = '#!/bin/sh\nprintf "%s\\n" "$*" >> gh-calls\ncase "$1 $2" in *"$ACTIVE_WORKFLOW"*) printf "%s\\n" "- OpenClaw Release Publish: https://example.test/1" ;; esac\n'
+        for active, deferred in (('openclaw-release-publish.yml', True), ('plugin-npm-release.yml', True),
+                                 ('none', False)):
+            with self.subTest(active=active), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / 'gh').write_text(fake_gh)
+                (root / 'gh').chmod(0o755)
+                result = subprocess.run(['bash', '-c', script('Defer while an OpenClaw npm publish is in flight', job)],
+                                        cwd=root, env=dict(os.environ, PATH=td + os.pathsep + os.environ['PATH'],
+                                                          ACTIVE_WORKFLOW=active, OPENCLAW_REPOSITORY='openclaw/openclaw',
+                                                          GITHUB_OUTPUT=str(root / 'output'),
+                                                          GITHUB_STEP_SUMMARY=str(root / 'summary')),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len((root / 'gh-calls').read_text().splitlines()), 3)
+                self.assertEqual((root / 'output').exists() and (root / 'output').read_text() == 'deferred=true\n', deferred)
+                self.assertEqual((root / 'summary').exists() and 'example.test/1' in (root / 'summary').read_text(), deferred)
+
 
 if __name__ == '__main__':
     unittest.main()

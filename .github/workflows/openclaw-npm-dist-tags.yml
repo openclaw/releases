@@ -48,7 +48,31 @@ jobs:
             exit 1
           fi
 
+      - name: Defer while an OpenClaw npm publish is in flight
+        id: publish_activity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          active="$(mktemp)"
+          for workflow in openclaw-release-publish.yml openclaw-npm-release.yml plugin-npm-release.yml; do
+            gh api "repos/${OPENCLAW_REPOSITORY}/actions/workflows/${workflow}/runs?per_page=50" \
+              --jq '.workflow_runs[] | select(.status != "completed") | "- \(.name): \(.html_url)"' >> "$active"
+          done
+          if [[ -s "$active" ]]; then
+            {
+              echo "## npm beta floor"
+              echo
+              echo "Deferred: an OpenClaw npm publish is in flight and owns \`beta\` until it settles."
+              echo
+              cat "$active"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Beta floor deferred while an OpenClaw npm publish is in flight."
+            echo "deferred=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout trusted dist-tag tooling
+        if: steps.publish_activity.outputs.deferred != 'true'
         uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -56,6 +80,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Read official core and plugin package inventory
+        if: steps.publish_activity.outputs.deferred != 'true'
         uses: actions/checkout@v7
         with:
           repository: openclaw/openclaw
@@ -70,11 +95,13 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Setup Node.js
+        if: steps.publish_activity.outputs.deferred != 'true'
         uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Validate latest release tag exists in public repo
+        if: steps.publish_activity.outputs.deferred != 'true'
         run: |
           set -euo pipefail
           release_version="$(npm view openclaw dist-tags.latest --prefer-online)"
@@ -86,6 +113,7 @@ jobs:
             "refs/tags/v${release_version}" "refs/tags/v${release_version}^{}" >/dev/null
 
       - name: Enforce beta floor for core and published plugins
+        if: steps.publish_activity.outputs.deferred != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
