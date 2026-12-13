@@ -259,7 +259,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-store-submission-${{ inputs.product }}-${{ github.run_attempt }}
-          path: evidence/
+          path: |
+            evidence/store-submission.json
+            evidence/approved-source.json
           if-no-files-found: warn
           retention-days: 90
       - name: Remove the short-lived assertion
