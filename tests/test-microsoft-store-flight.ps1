@@ -148,8 +148,13 @@ try {
     }
     Reset-Fixture
     $global:StoreFlightTest_pending = 'foreign'
-    Assert-Rejected { Invoke-Fixture } 'already has a pending'
+    Remove-Item (Join-Path $root 'evidence.json') -ErrorAction SilentlyContinue
+    Invoke-Fixture 3>$null
     if ($global:StoreFlightTest_pending -cne 'foreign' -or $global:StoreFlightTest_calls -match '^Post .*flights|^Delete ') { throw 'Foreign draft changed.' }
+    $blocked = Get-Content (Join-Path $root 'evidence.json') -Raw | ConvertFrom-Json
+    if ($blocked.status -cne 'blocked' -or $blocked.pendingSubmissionId -cne 'foreign' -or $blocked.flightId -cne $flightId) {
+        throw 'A pending flight submission did not produce a blocked receipt.'
+    }
     Reset-Fixture
     Assert-Rejected { Invoke-Fixture -Id '' } 'requires the configured flight'
     Assert-Rejected { Invoke-Fixture -Channel production } 'must not specify a flight'

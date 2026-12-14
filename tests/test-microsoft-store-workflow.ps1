@@ -9,7 +9,8 @@ if (-not $step.Success) { throw 'Unable to locate the Store publisher workflow e
 $invoke = [scriptblock]::Create([regex]::Replace($step.Groups['script'].Value, '(?m)^ {10}', ''))
 $fixture = Join-Path ([IO.Path]::GetTempPath()) "central-store-workflow-$([guid]::NewGuid().ToString('N'))"
 $location = Get-Location
-$names = @('STORE_PRODUCT', 'APPROVED_SOURCE', 'MSSTORE_APPLICATION_ID', 'MSSTORE_TENANT_ID', 'MSSTORE_CLIENT_ID', 'MSSTORE_ASSERTION_FILE', 'BOOTSTRAP_SUBMISSION_ID')
+$names = @('STORE_PRODUCT', 'APPROVED_SOURCE', 'MSSTORE_APPLICATION_ID', 'MSSTORE_TENANT_ID', 'MSSTORE_CLIENT_ID', 'MSSTORE_ASSERTION_FILE', 'BOOTSTRAP_SUBMISSION_ID',
+    'FIXTURE_RECEIPT_STATUS', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY')
 $original = @{}
 foreach ($name in $names) { $original[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
@@ -24,12 +25,16 @@ param([string]$Channel, [string]$FlightId, [string]$BundlePath, [string]$Package
 [IO.File]::WriteAllText((Join-Path $PWD 'called.json'), (@{
     bootstrap = $BootstrapSubmissionId; channel = $Channel; flightId = $FlightId; bundle = [IO.Path]::GetFileName($BundlePath); identity = $PackageIdentityName
 } | ConvertTo-Json))
+[IO.File]::WriteAllText((Join-Path $PWD $EvidencePath), (@{ status = $env:FIXTURE_RECEIPT_STATUS; pendingSubmissionId = 'human-draft' } | ConvertTo-Json))
 '@)
     Set-Location $fixture
     $env:MSSTORE_APPLICATION_ID = 'fixture'
     $env:MSSTORE_TENANT_ID = '11111111-1111-1111-1111-111111111111'
     $env:MSSTORE_CLIENT_ID = '22222222-2222-2222-2222-222222222222'
     $env:MSSTORE_ASSERTION_FILE = 'fixture.jwt'
+    $env:GITHUB_OUTPUT = Join-Path $fixture 'output'
+    $env:GITHUB_STEP_SUMMARY = Join-Path $fixture 'summary'
+    $env:FIXTURE_RECEIPT_STATUS = 'committed'
     foreach ($case in @(
         @{ product = 'gateway'; channel = 'production'; flightId = ''; bundleName = 'OpenClawGateway-2026.11.1-msix.0-store.msixbundle'; identity = 'OpenClawFoundation.OpenClawGateway' },
         @{ product = 'gateway'; channel = 'development'; flightId = '33333333-3333-3333-3333-333333333333'; bundleName = 'OpenClawGateway-2026.11.1-beta.2-msix.0-store.msixbundle'; identity = 'OpenClawFoundation.OpenClawGateway' },
@@ -52,7 +57,14 @@ param([string]$Channel, [string]$FlightId, [string]$BundlePath, [string]$Package
         }
         Remove-Item called.json
     }
-    Write-Host 'Store workflow destination handoff: 4 scenarios passed.'
+    if (Test-Path $env:GITHUB_OUTPUT) { throw 'A committed submission reported Partner Center as busy.' }
+    $env:FIXTURE_RECEIPT_STATUS = 'blocked'
+    & $invoke
+    if ((Get-Content $env:GITHUB_OUTPUT -Raw) -notmatch '(?m)^blocked=true$' -or
+        (Get-Content $env:GITHUB_STEP_SUMMARY -Raw) -notmatch 'human-draft') {
+        throw 'A blocked submission did not ask for approval again.'
+    }
+    Write-Host 'Store workflow destination handoff: 5 scenarios passed.'
 } finally {
     Set-Location $location
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $original[$name]) }
