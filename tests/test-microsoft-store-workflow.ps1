@@ -25,7 +25,7 @@ param([string]$Channel, [string]$FlightId, [string]$BundlePath, [string]$Package
 [IO.File]::WriteAllText((Join-Path $PWD 'called.json'), (@{
     bootstrap = $BootstrapSubmissionId; channel = $Channel; flightId = $FlightId; bundle = [IO.Path]::GetFileName($BundlePath); identity = $PackageIdentityName
 } | ConvertTo-Json))
-[IO.File]::WriteAllText($EvidencePath, (@{ status = $env:FIXTURE_RECEIPT_STATUS; pendingSubmissionId = 'human-draft' } | ConvertTo-Json))
+[IO.File]::WriteAllText((Join-Path $PWD $EvidencePath), (@{ status = $env:FIXTURE_RECEIPT_STATUS; pendingSubmissionId = 'human-draft' } | ConvertTo-Json))
 '@)
     Set-Location $fixture
     $env:MSSTORE_APPLICATION_ID = 'fixture'
