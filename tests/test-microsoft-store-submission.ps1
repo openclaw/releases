@@ -367,9 +367,14 @@ try {
 
     Reset-Fixture
     $global:OpenClawStoreTest_pendingId = 'human-draft'
-    Assert-Fails -MessagePattern 'already has a pending submission' -Action { Invoke-Submission }
+    Remove-Item (Join-Path $testRoot 'evidence.json') -ErrorAction SilentlyContinue
+    Invoke-Submission 3>$null
     if ($global:OpenClawStoreTest_pendingId -cne 'human-draft' -or $global:OpenClawStoreTest_calls -match 'isMinimalResponse') {
         throw 'Pre-existing draft rejection mutated Partner Center.'
+    }
+    $blocked = Get-Content (Join-Path $testRoot 'evidence.json') -Raw | ConvertFrom-Json
+    if ($blocked.status -cne 'blocked' -or $blocked.pendingSubmissionId -cne 'human-draft') {
+        throw 'A pending submission did not produce a blocked receipt.'
     }
 
     Reset-Fixture

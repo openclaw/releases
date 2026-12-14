@@ -159,6 +159,8 @@ jobs:
       contents: read
       actions: read
       id-token: write
+    outputs:
+      blocked: ${{ steps.submit.outputs.blocked }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -232,6 +234,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Unable to restrict Store assertion permissions.' }
           "assertion_path=$path" >> $env:GITHUB_OUTPUT
       - name: Submit and commit the approved Store update
+        id: submit
         shell: pwsh
         env:
           STORE_PRODUCT: ${{ inputs.product }}
@@ -254,6 +257,15 @@ jobs:
             -PackageIdentityName $config.identityName -Publisher $config.publisher `
             -ClientAssertionFile $env:MSSTORE_ASSERTION_FILE -EvidencePath ./evidence/store-submission.json
           [IO.File]::WriteAllText((Join-Path $PWD 'evidence/approved-source.json'), ($approved | ConvertTo-Json -Depth 10))
+          $receipt = Get-Content ./evidence/store-submission.json -Raw | ConvertFrom-Json
+          if ($receipt.status -ceq 'blocked') {
+            'blocked=true' >> $env:GITHUB_OUTPUT
+            @(
+              '## Partner Center is busy'
+              "Pending submission $($receipt.pendingSubmissionId) blocks this $($approved.channel) update; nothing was submitted."
+              "Finish or delete it at https://partner.microsoft.com/dashboard/products/$env:MSSTORE_APPLICATION_ID/overview, then approve the next request for this product."
+            ) >> $env:GITHUB_STEP_SUMMARY
+          }
       - name: Retain Microsoft commit evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -271,3 +283,37 @@ jobs:
           ASSERTION_PATH: ${{ steps.oidc.outputs.assertion_path }}
         run: |
           if ($env:ASSERTION_PATH) { Remove-Item -LiteralPath $env:ASSERTION_PATH -Force -ErrorAction SilentlyContinue }
+
+  request-again:
+    name: Wait for approval again while Partner Center is busy
+    needs: publish
+    if: needs.publish.outputs.blocked == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Request this release again unless a newer request is queued
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_PRODUCT: ${{ inputs.product }}
+          SOURCE_RUN_ID: ${{ inputs.run_id }}
+          STORE_CHANNEL: ${{ inputs.channel }}
+          STORE_AUTOMATIC: ${{ inputs.automatic && 'true' || 'false' }}
+        run: |
+          # The product queue keeps only the newest pending run, so a copy of
+          # this request must not displace a newer release.
+          $newer = @(gh run list --repo $env:GITHUB_REPOSITORY --workflow windows-store-publish.yml --limit 50 `
+              --json databaseId,status,displayTitle | ConvertFrom-Json |
+            Where-Object { $_.databaseId -gt [long]$env:GITHUB_RUN_ID -and $_.status -cne 'completed' -and
+              $_.displayTitle -clike "Store approval · $env:STORE_PRODUCT · *" })
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to list queued Store requests.' }
+          if ($newer.Count -gt 0) {
+            "A newer $env:STORE_PRODUCT request is queued (run $($newer[0].databaseId)); this release was not requested again." >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          gh workflow run windows-store-publish.yml --repo $env:GITHUB_REPOSITORY --ref main `
+            -f product=$env:STORE_PRODUCT -f run_id=$env:SOURCE_RUN_ID -f channel=$env:STORE_CHANNEL -f automatic=$env:STORE_AUTOMATIC
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to request this release again.' }
+          "Requested this release again: https://github.com/$env:GITHUB_REPOSITORY/actions/workflows/windows-store-publish.yml" >> $env:GITHUB_STEP_SUMMARY

@@ -46,6 +46,14 @@ function Test-ExpectedFlightId {
     return [guid]::TryParse([string]$Value, [ref]$returnedId) -and $returnedId -eq $parsedFlightId
 }
 
+function Write-Evidence {
+    param([Parameter(Mandatory)][Collections.IDictionary]$Facts)
+    if ([string]::IsNullOrWhiteSpace($EvidencePath)) { return }
+    $resolvedEvidence = [IO.Path]::GetFullPath($EvidencePath)
+    New-Item -Path (Split-Path $resolvedEvidence -Parent) -ItemType Directory -Force | Out-Null
+    $Facts | ConvertTo-Json | Set-Content -LiteralPath $resolvedEvidence -Encoding utf8
+}
+
 function Get-RequiredProperty {
     param([Parameter(Mandatory)][object]$Object, [Parameter(Mandatory)][string]$Name)
     $property = $Object.PSObject.Properties[$Name]
@@ -315,7 +323,19 @@ try {
     }
     $pendingSubmission = $target.PSObject.Properties[$pendingProperty]
     if (-not $BootstrapSubmissionId -and $null -ne $pendingSubmission -and $null -ne $pendingSubmission.Value) {
-        throw 'Partner Center already has a pending submission; automation will not replace it.'
+        $pendingId = [string](Get-RequiredProperty $pendingSubmission.Value 'Id')
+        Write-Warning "Partner Center already has pending submission '$pendingId'; automation will not replace it."
+        Write-Evidence ([ordered]@{
+            schemaVersion = 1
+            status = 'blocked'
+            applicationId = $ApplicationId
+            channel = $Channel
+            flightId = $FlightId
+            bundleFileName = [IO.Path]::GetFileName($resolvedBundle)
+            pendingSubmissionId = $pendingId
+            checkedAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
+        })
+        return
     }
     $publishedInfo = $target.PSObject.Properties[$publishedProperty]
     $publishedId = ''
@@ -446,28 +466,25 @@ try {
     }
     $committed = $true
 
-    if (-not [string]::IsNullOrWhiteSpace($EvidencePath)) {
-        $resolvedEvidence = [IO.Path]::GetFullPath($EvidencePath)
-        New-Item -Path (Split-Path $resolvedEvidence -Parent) -ItemType Directory -Force | Out-Null
-        [ordered]@{
-            schemaVersion = 1
-            applicationId = $ApplicationId
-            channel = $Channel
-            flightId = $FlightId
-            bundleFileName = [IO.Path]::GetFileName($resolvedBundle)
-            bundleSha256 = (Get-FileHash -LiteralPath $resolvedBundle -Algorithm SHA256).Hash.ToLowerInvariant()
-            publishedSubmissionId = $publishedId
-            draftSubmissionId = $draftId
-            bootstrapSubmissionId = $BootstrapSubmissionId
-            publishedMetadataSha256 = $publishedMetadataHash
-            draftMetadataSha256 = $draftMetadataHash
-            preparedMutationSha256 = $draftMutationHash
-            verifiedMutationSha256 = $verifiedMutationHash
-            commitStatus = $commitStatus
-            packageRolloutPercentage = $rollout
-            submittedAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
-        } | ConvertTo-Json | Set-Content -LiteralPath $resolvedEvidence -Encoding utf8
-    }
+    Write-Evidence ([ordered]@{
+        schemaVersion = 1
+        status = 'committed'
+        applicationId = $ApplicationId
+        channel = $Channel
+        flightId = $FlightId
+        bundleFileName = [IO.Path]::GetFileName($resolvedBundle)
+        bundleSha256 = (Get-FileHash -LiteralPath $resolvedBundle -Algorithm SHA256).Hash.ToLowerInvariant()
+        publishedSubmissionId = $publishedId
+        draftSubmissionId = $draftId
+        bootstrapSubmissionId = $BootstrapSubmissionId
+        publishedMetadataSha256 = $publishedMetadataHash
+        draftMetadataSha256 = $draftMetadataHash
+        preparedMutationSha256 = $draftMutationHash
+        verifiedMutationSha256 = $verifiedMutationHash
+        commitStatus = $commitStatus
+        packageRolloutPercentage = $rollout
+        submittedAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
+    })
 }
 catch {
     $failure = $_

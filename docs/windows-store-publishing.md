@@ -61,6 +61,14 @@ inspect the retained run and draft before another request; do not rebuild or
 republish npm to recover Store delivery. Requests for the same product serialize
 and do not cancel an active upload, including concurrent production/flight requests.
 
+If Partner Center already has a pending submission for the destination (a
+draft, a submission in certification, or an unfinished rollout), the approved
+run submits nothing and records `status=blocked` with the pending submission ID.
+The publisher never replaces that submission. The run then requests the same
+release again, so a new run waits for approval; approve it once the pending
+submission is finished or deleted in Partner Center. It skips that request when
+a newer request for the product is already queued.
+
 ## Companion alpha Development flight
 
 Use `product=companion -f channel=development` for a qualified published alpha.
@@ -265,7 +273,7 @@ requires that exact pending ID, no published flight submission, and an empty
 `PendingCommit` draft for the configured flight. It updates that draft directly;
 it does not POST another submission or delete the initial draft on failure.
 A partially uploaded or ambiguously committed bootstrap requires inspection, not
-a blind retry. Normal automated requests omit this input and still reject every
+a blind retry. Normal automated requests omit this input and still never replace a
 preexisting pending submission. Production behavior is unchanged.
 
 Portal-created drafts cannot be updated, deleted or committed with the ingestion
