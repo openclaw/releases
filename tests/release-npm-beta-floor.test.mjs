@@ -7,7 +7,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { betaFloorTarget, prereleaseBetaTarget } from "../scripts/release-npm-beta-floor.mjs";
 
-const SCRIPT = fileURLToPath(new URL("../scripts/release-npm-beta-floor.mjs", import.meta.url));
+const SCRIPT_URL = new URL("../scripts/release-npm-beta-floor.mjs", import.meta.url);
+const SCRIPT = fileURLToPath(SCRIPT_URL);
 
 for (const [label, beta, expected] of [
   ["missing", undefined, "2026.9.3"],
@@ -127,6 +128,7 @@ const CORE_MANIFESTS = {
 };
 
 function runFloor({
+  readRoster = false,
   registry,
   published,
   prerelease,
@@ -184,7 +186,16 @@ function runFloor({
     writeFileSync(callsPath, "");
     const result = { code: 0, stdout: "", stderr: "" };
     try {
-      result.stdout = execFileSync(process.execPath, [SCRIPT, source, ...(prerelease ? ["--prerelease", prerelease] : [])], {
+      const args = readRoster
+        ? [
+            "--input-type=module",
+            "--eval",
+            `import { readNpmBetaFloorRoster } from ${JSON.stringify(SCRIPT_URL.href)};
+             console.log(JSON.stringify(readNpmBetaFloorRoster(process.argv[1])));`,
+            source,
+          ]
+        : [SCRIPT, source, ...(prerelease ? ["--prerelease", prerelease] : [])];
+      result.stdout = execFileSync(process.execPath, args, {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         env: {
@@ -204,6 +215,19 @@ function runFloor({
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+test("imports the exact beta-floor roster without reading or writing npm", () => {
+  const result = runFloor({ readRoster: true, registry: {} });
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.calls, []);
+  assert.deepEqual(JSON.parse(result.stdout), [
+    "@openclaw/ai",
+    "@openclaw/alpha",
+    "@openclaw/bravo",
+    "@openclaw/gateway-protocol",
+    "openclaw",
+  ]);
+});
 
 for (const shape of ["object", "array"]) {
   test(`advances only lagging betas across core and published plugins (npm ${shape} output)`, () => {

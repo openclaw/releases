@@ -176,6 +176,10 @@ function packageNames(sourceDir) {
   return [...packages].sort();
 }
 
+// Preflight can read the same sorted roster from a pinned source tree without
+// running the CLI, contacting npm, or changing any selector.
+export { packageNames as readNpmBetaFloorRoster };
+
 function isPublished(packageName, version) {
   try {
     return npm(["view", `${packageName}@${version}`, "version", "--json", "--prefer-online"]) === JSON.stringify(version);
