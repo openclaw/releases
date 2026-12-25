@@ -386,8 +386,10 @@ Blocked or unconfirmed merges leave the PR and branch available and fail visibly
 Unrelated concurrent commits can be rebased; changes within the same evidence
 directory fail with a request to regenerate from current main. Even an unchanged
 local record is checked against fresh remote state before reporting success.
-Generated PR workflows may require approval; publication respects the repository's
-effective merge rules. Evidence commits do not trigger push-triggered Actions workflows. Auth repair
+GitHub requires approval for `pull_request` workflows triggered by the repository
+token. Source CI excludes the four generated evidence path patterns so that
+publication can complete automatically. Its tests use source-only checkouts.
+Evidence commits do not trigger push-triggered Actions workflows. Auth repair
 verification must use a new, clearly labeled verification record because
 regenerating an existing release ID overwrites its stored evidence.
 

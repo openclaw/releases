@@ -67,6 +67,18 @@ test("rejects symlink, executable, and submodule entries in publication evidence
   }
 });
 
+test("PR CI excludes only the generated evidence paths", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const trigger = /^  pull_request:\n((?: {4}[^\n]*\n)*)/m.exec(workflow);
+  assert.ok(trigger, "CI must run for source pull requests");
+  const patterns = /^    paths-ignore:\n((?:      - [^\n]+\n)+)$/.exec(trigger[1]);
+  assert.ok(patterns, "generated evidence must avoid approval-required CI");
+  assert.deepEqual(patterns[1].trimEnd().split("\n").map((line) => line.slice(8)), [
+    "evidence/*/release-evidence.json", "evidence/*/release-evidence.md",
+    "evidence/*/index.json", "evidence/*/runs/*.json",
+  ]);
+});
+
 test("source checkouts and unrelated publications survive an uncheckoutable evidence symlink", () => {
   const scratch = mkdtempSync(join(tmpdir(), "publication-evidence-tree-"));
   const origin = join(scratch, "origin");
