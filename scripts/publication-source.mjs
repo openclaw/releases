@@ -10,25 +10,30 @@ function requireCondition(value, message) {
   if (!value) throw new Error(message);
 }
 
-function requireSafeEvidenceEntries(entries) {
+function requireSafeEvidenceEntries(entries, releaseId) {
+  const directory = `evidence/${releaseId}`;
   for (const entry of entries) {
-    if (entry.path !== "evidence" && !entry.path.startsWith("evidence/")) continue;
+    const ancestor = entry.path === "evidence" || entry.path === directory || entry.path === `${directory}/runs`;
+    if (!ancestor && !entry.path.startsWith(`${directory}/`)) continue;
     const safe = (entry.type === "tree" && entry.mode === "040000") ||
-      (entry.type === "blob" && entry.mode === "100644");
+      (!ancestor && entry.type === "blob" && entry.mode === "100644");
     requireCondition(safe, `Unsafe evidence entry: ${JSON.stringify(entry.path)}`);
   }
 }
 
-function checkEvidenceTree() {
-  const result = execFileSync("git", ["ls-tree", "-r", "-t", "-z", "--full-tree", "HEAD", "--", "evidence"], {
-    encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-  });
-  const entries = result.split("\0").filter(Boolean).map((line) => {
+function prepareEvidenceTree(releaseId) {
+  requireCondition(typeof releaseId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(releaseId), "Invalid release ID");
+  const directory = `evidence/${releaseId}`;
+  const git = (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  const root = git(["ls-tree", "-z", "--full-tree", "HEAD", "--", "evidence"]);
+  const selected = git(["ls-tree", "-r", "-t", "-z", "--full-tree", "HEAD", "--", directory]);
+  const entries = (root + selected).split("\0").filter(Boolean).map((line) => {
     const tab = line.indexOf("\t");
     const [mode, type] = line.slice(0, tab).split(" ");
     return { mode, type, path: line.slice(tab + 1) };
   });
-  requireSafeEvidenceEntries(entries);
+  requireSafeEvidenceEntries(entries, releaseId);
+  git(["sparse-checkout", "set", "--no-cone", "/*", "!/evidence/*", `/${directory}/`]);
 }
 
 export function assessPublication({ repository, expectedHead, pull, main, commit, baseTree, headTree }) {
@@ -42,7 +47,6 @@ export function assessPublication({ repository, expectedHead, pull, main, commit
     "Publication must have one parent matching its recorded base");
   requireCondition(main === sourceBase && pull.base.sha === main, "Publication source base is no longer current");
   requireCondition(baseTree.truncated === false && headTree.truncated === false, "Incomplete Git tree response");
-  requireSafeEvidenceEntries(headTree.tree);
   const entries = (tree) => new Map(tree.tree.filter((entry) => entry.type !== "tree")
     .map((entry) => [entry.path, `${entry.mode}:${entry.type}:${entry.sha}`]));
   const before = entries(baseTree);
@@ -53,6 +57,7 @@ export function assessPublication({ repository, expectedHead, pull, main, commit
   const directory = /^evidence\/([A-Za-z0-9][A-Za-z0-9._-]*)\//.exec(changed[0]);
   requireCondition(directory, "Publication changes a path outside release evidence");
   const releaseId = directory[1];
+  requireSafeEvidenceEntries(headTree.tree, releaseId);
   const prefix = `evidence/${releaseId}/`;
   requireCondition(changed.every((path) => path.startsWith(prefix)), "Publication changes paths outside one release");
   const key = createHash("sha1").update(`blob ${Buffer.byteLength(releaseId)}\0${releaseId}`).digest("hex");
@@ -131,8 +136,8 @@ function api(path, fields) {
 }
 
 function main() {
-  if (process.argv[2] === "--check-evidence-tree") {
-    checkEvidenceTree();
+  if (process.argv[2] === "--prepare-evidence-tree") {
+    prepareEvidenceTree(process.argv[3]);
     return;
   }
   const publisher = process.argv[2] === "--publisher";

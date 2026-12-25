@@ -335,12 +335,18 @@ release artifacts.
 
 The [source review ruleset](https://github.com/openclaw/releases/rules) requires
 approval from `@openclaw/release-managers-openclaw` for changes on `main`.
-It exempts only the four generated evidence path patterns listed above. The
-protected evidence workflows inspect the committed tree before generation or
-summary and
-accept only directories and ordinary, non-executable files. The publisher applies
-the same check to its candidate tree. Windows Store receipts are written and
-uploaded from the runner temporary directory.
+It exempts only the four generated evidence path patterns listed above. Workflows
+check out source without materializing the evidence tree. Each evidence writer
+validates the selected release's committed entries before loading them and
+accepts only directories and ordinary, non-executable files. The publisher
+also validates the selected release in its candidate tree. Windows Store
+receipts are written and uploaded from the runner temporary directory.
+
+Repository writers can change data at the exempt paths. Verify release decisions
+against the linked workflow runs. If malformed evidence prevents a full local
+checkout, clone with `--sparse` and run
+`git sparse-checkout set --no-cone '/*' '!/evidence/'` to load the source. Repair
+the affected record through a pull request before loading its evidence.
 
 Both evidence workflows publish through pull requests with the existing ephemeral
 `GITHUB_TOKEN` and `contents:write`, `pull-requests:write`, and `statuses:write`

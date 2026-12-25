@@ -47,12 +47,11 @@ downloaded from a source repository or artifact. The existing publisher preserve
 product metadata, owns only its created draft, and never deletes an ambiguously
 accepted commit.
 
-Branch rules and CODEOWNERS remain unchanged. Repository writers remain trusted
-to change publisher code; environment approval gates the credential-bearing job
-in this workflow, not changes to its implementation. This rollout neither
-requires PR-only `main` nor guarantees release-manager review of code changes.
-The existing release-evidence workflows can continue their direct pushes to
-`main`; migrating them to PRs is not a Store-publishing prerequisite.
+The main-branch source review rule requires release-manager approval for changes
+to the publisher and other source. The Store environment separately requires
+approval of the selected product, source and package bytes before credential
+use. The evidence workflows publish data-only pull requests through their
+existing repository token.
 
 The preapproval source facts and Microsoft commit receipt are retained for 90 days.
 `CommitStarted` is commit acceptance, not certification or public availability.
@@ -145,8 +144,8 @@ identity, PAT, per-flight environment, or federation is required.
 These are required settings, not changes applied by merging the YAML. Until the
 two environments have the exact required team/main/no-bypass protection, the
 publisher fails before credential use. Repository and cloud administrators must
-complete and read back the following cutover before enabling requests. No branch
-ruleset or required-CI setting changes are part of this cutover.
+complete and read back the following cutover before enabling requests. The
+source-review ruleset is managed separately from this Store cutover.
 
 1. Verify `@openclaw/release-managers-openclaw` is team ID `16590423` and has
    access to review deployments in `openclaw/releases`.
@@ -194,8 +193,8 @@ ruleset or required-CI setting changes are part of this cutover.
 
 Use `gh api repos/openclaw/releases/environments/ENV` and its
 `deployment-branch-policies` endpoint to verify the exact team and main-only/no-bypass
-environment settings. These deployment checks are independent of branch rules;
-leave the existing branch rules, CODEOWNERS, and evidence workflows unchanged.
+environment settings. These deployment checks are independent of the source
+review ruleset and the evidence publication controls.
 
 After setup, first prove an ordinary writer can queue but not approve a request,
 and that old/native identities, wrong refs, revoked source authority, and substituted

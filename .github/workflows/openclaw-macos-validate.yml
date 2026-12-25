@@ -47,6 +47,10 @@ jobs:
       - name: Checkout release verification tools
         uses: actions/checkout@v7
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           path: release-tools
           persist-credentials: false
 

@@ -171,9 +171,9 @@ def branch_for(worker, release_id):
     return f'automation/release-evidence/{key}-{tree}-{base}'
 
 
-def publication_step(name):
+def publication_step(name, label='Commit evidence to main'):
     text = (ROOT / '.github/workflows' / name).read_text()
-    step = text.split('      - name: Commit evidence to main\n', 1)[1]
+    step = text.split(f'      - name: {label}\n', 1)[1]
     run = step.split('        run: ', 1)[1]
     if run.startswith('|\n'):
         return '\n'.join(line[10:] for line in run.splitlines()[1:])
@@ -188,6 +188,9 @@ class ReleaseEvidencePublicationTests(unittest.TestCase):
                                    'existing-branch', 'divergent-branch', 'unrelated-branch', 'closed-pr',
                                    'repeat-release', 'return-to-prior-payload', 'pending-generation',
                                    'unusual-release-id', 'fetch-race', 'missing-gate', 'bypass-gate', 'merge-base-race'))
+
+    def test_unrelated_uncheckoutable_evidence_can_publish(self):
+        self.exercise_publication(('unsafe-unrelated',))
 
     def test_cross_directory_rename_retains_other_release_evidence(self):
         self.exercise_publication(('cross-directory-rename',))
@@ -219,6 +222,25 @@ class ReleaseEvidencePublicationTests(unittest.TestCase):
                     git(other, 'config', 'user.name', 'Fixture')
                     git(other, 'config', 'user.email', 'fixture@example.invalid')
                     git(other, 'config', 'commit.gpgsign', 'false')
+                    # Use real entrypoint paths: Node resolves symlinks before its CLI guard.
+                    (worker / 'scripts').mkdir()
+                    for script in ('publish-release-evidence.sh', 'publication-source.mjs'):
+                        shutil.copy2(ROOT / 'scripts' / script, worker / 'scripts' / script)
+                    if scenario == 'unsafe-unrelated':
+                        empty = subprocess.check_output(['git', 'hash-object', '-w', '--stdin'], cwd=other,
+                                                        input='', text=True).strip()
+                        unsafe = 'evidence/unrelated/release-evidence.md'
+                        git(other, 'update-index', '--add', '--cacheinfo', f'120000,{empty},{unsafe}')
+                        git(other, 'update-index', '--skip-worktree', unsafe)
+                        git(other, 'commit', '-m', 'Uncheckoutable unrelated evidence')
+                        git(other, 'push', 'origin', 'HEAD:main')
+                        git(other, 'sparse-checkout', 'set', '--no-cone', '/*', '!/evidence/*', f'/{evidence_path}/')
+                        git(worker, 'sparse-checkout', 'set', '--no-cone', '/*', '!/evidence/')
+                        git(worker, 'fetch', 'origin', 'main')
+                        git(worker, 'reset', '--hard', 'origin/main')
+                        subprocess.run(['bash', '-c', publication_step(workflow, 'Load validated release evidence')],
+                                       cwd=worker, env=dict(os.environ, RELEASE_ID=release_id), check=True,
+                                       capture_output=True, text=True)
                     if scenario not in ('noop', 'stale-noop'):
                         (evidence / 'release-evidence.json').write_text('{"generation":2}\n')
                     if scenario == 'missing':
@@ -262,10 +284,6 @@ class ReleaseEvidencePublicationTests(unittest.TestCase):
                         git(other, 'commit', '-m', 'Prior pending generation')
                         git(other, 'push', 'origin', f'HEAD:{prior_branch}')
                     before = git(remote, 'rev-parse', 'main')
-                    # Use real entrypoint paths: Node resolves symlinks before its CLI guard.
-                    (worker / 'scripts').mkdir()
-                    for script in ('publish-release-evidence.sh', 'publication-source.mjs'):
-                        shutil.copy2(ROOT / 'scripts' / script, worker / 'scripts' / script)
                     binary = root / 'bin'
                     binary.mkdir()
                     (binary / 'gh').write_text(GH_FIXTURE)
@@ -285,7 +303,7 @@ class ReleaseEvidencePublicationTests(unittest.TestCase):
                                             capture_output=True, text=True)
                     accepted = scenario in ('publish', 'noop', 'unrelated', 'uncertain-create',
                                             'uncertain-merge', 'existing-branch', 'repeat-release',
-                                            'return-to-prior-payload', 'unusual-release-id')
+                                            'return-to-prior-payload', 'unusual-release-id', 'unsafe-unrelated')
                     self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
                     if accepted:
                         self.assertEqual(git(remote, 'show', f'main:{evidence_path}/release-evidence.json'),

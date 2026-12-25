@@ -67,6 +67,10 @@ jobs:
       - name: Checkout release verification tools
         uses: actions/checkout@v7
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           ref: ${{ github.sha }}
           path: release-tools
           persist-credentials: false
@@ -826,6 +830,10 @@ jobs:
         if: ${{ steps.packaging.outputs.complete == 'true' }}
         uses: actions/checkout@v7
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           ref: ${{ github.sha }}
           path: release-tools
           persist-credentials: false

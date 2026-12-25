@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -67,38 +67,86 @@ test("rejects symlink, executable, and submodule entries in publication evidence
   }
 });
 
-test("both trusted evidence writers check the committed tree before generating or reading evidence", () => {
-  const checkout = mkdtempSync(join(tmpdir(), "publication-evidence-tree-"));
-  const runGit = (...args) => execFileSync("git", args, { cwd: checkout, stdio: "pipe" });
+test("source checkouts and unrelated publications survive an uncheckoutable evidence symlink", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "publication-evidence-tree-"));
+  const origin = join(scratch, "origin");
+  const gitAt = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
   const cli = new URL("../scripts/publication-source.mjs", import.meta.url);
-  const validate = () => execFileSync(process.execPath, [cli.pathname, "--check-evidence-tree"], {
-    cwd: checkout, encoding: "utf8", stdio: "pipe",
-  });
+  const workflowRoot = new URL("../.github/workflows/", import.meta.url);
+  const writerNames = ["openclaw-release-evidence.yml", "openclaw-release-evidence-from-full-validation.yml"];
+  const configurations = new Map();
   try {
-    runGit("init", "--initial-branch=main");
-    runGit("config", "user.name", "Fixture");
-    runGit("config", "user.email", "fixture@example.invalid");
-    runGit("config", "commit.gpgsign", "false");
-    mkdirSync(join(checkout, "evidence", "test"), { recursive: true });
-    const record = join(checkout, "evidence", "test", "release-evidence.json");
-    writeFileSync(record, "{}\n");
-    runGit("add", ".");
-    runGit("commit", "-m", "Regular evidence");
-    assert.doesNotThrow(validate);
-    rmSync(record);
-    symlinkSync("../../outside", record);
-    runGit("add", ".");
-    runGit("commit", "-m", "Symlink evidence");
-    assert.throws(validate, /Unsafe evidence entry/);
-    for (const name of ["openclaw-release-evidence.yml", "openclaw-release-evidence-from-full-validation.yml"]) {
-      const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
-      const preflight = workflow.indexOf("node scripts/publication-source.mjs --check-evidence-tree");
-      assert.ok(preflight >= 0 && preflight < workflow.indexOf("- name: Generate release evidence"));
-      assert.ok(preflight < workflow.indexOf("- name: Append run summary"));
+    for (const name of readdirSync(workflowRoot).filter((file) => file.endsWith(".yml"))) {
+      const workflow = readFileSync(new URL(name, workflowRoot), "utf8");
+      for (const step of workflow.split(/^      - /m).slice(1)) {
+        if (!/(?:^|\n        )uses: actions\/checkout@/.test(step) || /\n          repository: /.test(step)) continue;
+        const sparse = /\n          sparse-checkout: ([^\n]+)\n((?: {12}[^\n]*\n)*)/.exec(step);
+        assert.ok(sparse, name);
+        const patterns = sparse[1] === "|" ? sparse[2].trim().split("\n").map((line) => line.trim()) : [sparse[1]];
+        const cone = !step.includes("sparse-checkout-cone-mode: false");
+        const key = JSON.stringify([patterns, cone]);
+        configurations.set(key, { patterns, cone, writer: configurations.get(key)?.writer || writerNames.includes(name) });
+      }
+      if (writerNames.includes(name)) {
+        const prepare = workflow.indexOf('node scripts/publication-source.mjs --prepare-evidence-tree "$RELEASE_ID"');
+        assert.ok(prepare >= 0 && prepare < workflow.indexOf("- name: Generate release evidence"));
+        assert.ok(prepare < workflow.indexOf("- name: Append run summary"));
+      }
+    }
+    gitAt(scratch, "init", "--initial-branch=main", origin);
+    gitAt(origin, "config", "user.name", "Fixture");
+    gitAt(origin, "config", "user.email", "fixture@example.invalid");
+    gitAt(origin, "config", "commit.gpgsign", "false");
+    mkdirSync(join(origin, "evidence", "good"), { recursive: true });
+    mkdirSync(join(origin, "scripts"));
+    writeFileSync(join(origin, "scripts/publication-source.mjs"), readFileSync(cli));
+    writeFileSync(join(origin, "evidence/good/release-evidence.json"), "{}\n");
+    gitAt(origin, "add", ".");
+    const empty = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: origin, input: "", encoding: "utf8",
+    }).trim();
+    gitAt(origin, "update-index", "--add", "--cacheinfo", `120000,${empty},evidence/bad/release-evidence.md`);
+    gitAt(origin, "commit", "-m", "Committed uncheckoutable evidence");
+    if (process.platform === "linux") {
+      const full = join(scratch, "full");
+      gitAt(scratch, "clone", "--no-checkout", origin, full);
+      assert.throws(() => gitAt(full, "checkout", "--force", "main"), /symlink|symbolic link/i);
+    }
+    let iteration = 0;
+    for (const { patterns, cone, writer } of configurations.values()) {
+      const checkout = join(scratch, `sparse-${iteration++}`);
+      gitAt(scratch, "clone", "--no-checkout", origin, checkout);
+      if (cone) {
+        gitAt(checkout, "sparse-checkout", "set", ...patterns);
+      } else {
+        gitAt(checkout, "config", "core.sparseCheckout", "true");
+        const sparseFile = gitAt(checkout, "rev-parse", "--git-path", "info/sparse-checkout");
+        writeFileSync(join(checkout, sparseFile), `\n${patterns.join("\n")}\n`);
+      }
+      gitAt(checkout, "checkout", "--force", "main");
+      assert.equal(lstatSync(join(checkout, "evidence"), { throwIfNoEntry: false }), undefined);
+      if (!writer) continue;
+      const prepare = (release) => execFileSync(process.execPath, ["scripts/publication-source.mjs", "--prepare-evidence-tree", release], {
+        cwd: checkout, encoding: "utf8", stdio: "pipe",
+      });
+      assert.doesNotThrow(() => prepare("good"));
+      assert.equal(readFileSync(join(checkout, "evidence/good/release-evidence.json"), "utf8"), "{}\n");
+      assert.throws(() => prepare("bad"), /Unsafe evidence entry/);
+      assert.equal(lstatSync(join(checkout, "evidence/bad"), { throwIfNoEntry: false }), undefined);
+      assert.doesNotThrow(() => prepare("new-release"));
+      assert.throws(() => prepare("../untrusted"), /Invalid release ID/);
     }
   } finally {
-    rmSync(checkout, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+test("unrelated unsafe evidence does not block the publisher's selected release", () => {
+  const f = fixture();
+  const entry = { path: "evidence/unrelated/release-evidence.md", mode: "120000", type: "blob", sha: "1".repeat(40) };
+  f.baseTree.tree.push(entry);
+  f.headTree.tree.push(entry);
+  assert.equal(assessPublication(f).sourceBase, base);
 });
 
 test("neutral admission reads only current PR identity for any branch", () => {

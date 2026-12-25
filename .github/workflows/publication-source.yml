@@ -19,6 +19,10 @@ jobs:
       - name: Check out trusted validator
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - name: Set up Node
