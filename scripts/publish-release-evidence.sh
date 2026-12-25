@@ -22,7 +22,7 @@ baseline_tree="$(git rev-parse "origin/main:${evidence_path}" 2>/dev/null || tru
 if git diff --cached --quiet; then
   echo "No evidence changes to commit; verifying remote evidence."
 else
-  git commit -m "Evidence: record ${RELEASE_ID}"
+  git commit -m "Evidence: record ${RELEASE_ID}" -m "[skip ci]"
   if ! git rebase origin/main; then
     git rebase --abort
     echo "::error::Evidence conflicts with main; regenerate from current main."

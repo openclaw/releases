@@ -232,7 +232,12 @@ class ReleaseEvidencePublicationTests(unittest.TestCase):
                         unsafe = 'evidence/unrelated/release-evidence.md'
                         git(other, 'update-index', '--add', '--cacheinfo', f'120000,{empty},{unsafe}')
                         git(other, 'update-index', '--skip-worktree', unsafe)
-                        git(other, 'commit', '-m', 'Uncheckoutable unrelated evidence')
+                        paths = [f'evidence/unrelated/runs/{index:04}-{"x" * 190}.json' for index in range(5000)]
+                        subprocess.run(['git', 'update-index', '--index-info'], cwd=other, check=True, text=True,
+                                       input=''.join(f'100644 {empty}\t{path}\n' for path in paths))
+                        subprocess.run(['git', 'update-index', '--skip-worktree', '--stdin'], cwd=other, check=True,
+                                       text=True, input=''.join(f'{path}\n' for path in paths))
+                        git(other, 'commit', '-m', 'Large unrelated evidence with an uncheckoutable symlink')
                         git(other, 'push', 'origin', 'HEAD:main')
                         git(other, 'sparse-checkout', 'set', '--no-cone', '/*', '!/evidence/*', f'/{evidence_path}/')
                         git(worker, 'sparse-checkout', 'set', '--no-cone', '/*', '!/evidence/')
@@ -317,6 +322,8 @@ class ReleaseEvidencePublicationTests(unittest.TestCase):
                             self.assertEqual(state['state'], 'MERGED')
                             self.assertNotEqual(state['head'], state['merged'])
                             self.assertEqual(git(remote, 'rev-parse', 'main'), state['merged'])
+                            if scenario != 'existing-branch':
+                                self.assertIn('[skip ci]', git(remote, 'show', '-s', '--format=%B', state['head']))
                     else:
                         if scenario == 'wrong-merged-tree':
                             self.assertIn('Merged evidence directory differs', result.stdout)

@@ -387,9 +387,10 @@ Unrelated concurrent commits can be rebased; changes within the same evidence
 directory fail with a request to regenerate from current main. Even an unchanged
 local record is checked against fresh remote state before reporting success.
 GitHub requires approval for `pull_request` workflows triggered by the repository
-token. Source CI excludes the four generated evidence path patterns so that
-publication can complete automatically. Its tests use source-only checkouts.
-Evidence commits do not trigger push-triggered Actions workflows. Auth repair
+token. The publisher puts `[skip ci]` in its generated evidence commit so that
+optional PR workflows do not hold automatic publication for approval. It validates
+the candidate and posts the required admission status itself. Source CI retains
+its full pull request trigger and uses source-only checkouts. Auth repair
 verification must use a new, clearly labeled verification record because
 regenerating an existing release ID overwrites its stored evidence.
 

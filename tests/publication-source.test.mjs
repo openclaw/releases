@@ -23,17 +23,23 @@ writeFileSync(join(root, "evidence/2026.11.1/release-evidence.json"), '{"after":
 git("add", ".");
 git("commit", "-m", "Candidate");
 const head = git("rev-parse", "HEAD");
-const tree = (ref) => ({ truncated: false, tree: git("ls-tree", "-r", "-t", ref).split("\n").map((line) => {
+const tree = (ref) => git("ls-tree", "-r", "-t", ref).split("\n").map((line) => {
   const [metadata, path] = line.split("\t");
   const [mode, type, sha] = metadata.split(" ");
   return { mode, type, sha, path };
-}) });
+});
 const key = createHash("sha1").update("blob 9\0" + "2026.11.1").digest("hex");
 const branch = `automation/release-evidence/${key}-${git("rev-parse", "HEAD:evidence/2026.11.1")}-${base}`;
-const fixture = () => ({ repository: "example/releases", expectedHead: head, main: base,
-  pull: { state: "open", head: { sha: head, ref: branch, repo: { full_name: "example/releases" } },
-    base: { ref: "main", sha: base, repo: { full_name: "example/releases" } } },
-  commit: { sha: head, parents: [{ sha: base }] }, baseTree: tree(base), headTree: tree(head) });
+const fixture = () => {
+  const entries = tree(head);
+  return { repository: "example/releases", expectedHead: head, main: base,
+    pull: { state: "open", head: { sha: head, ref: branch, repo: { full_name: "example/releases" } },
+      base: { ref: "main", sha: base, repo: { full_name: "example/releases" } } },
+    commit: { sha: head, parents: [{ sha: base }] },
+    changedPaths: git("diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", "-z", base, head, "--")
+      .split("\0").filter(Boolean),
+    entries, entriesForRelease: () => entries };
+};
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
 test("accepts exact same-repository candidate from current base", () => {
@@ -48,12 +54,11 @@ for (const [name, mutate, error] of [
   ["base advance", (f) => { f.main = "b".repeat(40); }, /no longer current/],
   ["multiple parents", (f) => { f.commit.parents.push({ sha: base }); }, /one parent/],
   ["wrong recorded parent", (f) => { f.commit.parents[0].sha = "c".repeat(40); }, /one parent/],
-  ["truncated tree", (f) => { f.headTree.truncated = true; }, /Incomplete/],
+  ["unreadable candidate tree", (f) => { f.entriesForRelease = () => { throw new Error("Unreadable candidate tree"); }; }, /Unreadable/],
   ["wrong release key", (f) => { f.pull.head.ref = branch.replace(key, "d".repeat(40)); }, /Release ID/],
-  ["wrong subtree", (f) => { f.headTree.tree.find((e) => e.path === "evidence/2026.11.1").sha = "e".repeat(40); }, /subtree/],
+  ["wrong subtree", (f) => { f.entries.find((e) => e.path === "evidence/2026.11.1").sha = "e".repeat(40); }, /subtree/],
   ["outside deletion hidden by rename", (f) => {
-    f.headTree.tree = f.headTree.tree.filter((e) => e.path !== "outside.json");
-    f.headTree.tree.push({ path: "evidence/2026.11.1/moved.json", mode: "100644", type: "blob", sha: "f".repeat(40) });
+    f.changedPaths.push("outside.json", "evidence/2026.11.1/moved.json");
   }, /outside/],
 ]) {
   test(`rejects ${name}`, () => { const f = fixture(); mutate(f); assert.throws(() => assessPublication(f), error); });
@@ -62,21 +67,14 @@ for (const [name, mutate, error] of [
 test("rejects symlink, executable, and submodule entries in publication evidence", () => {
   for (const [mode, type] of [["120000", "blob"], ["100755", "blob"], ["160000", "commit"]]) {
     const f = fixture();
-    Object.assign(f.headTree.tree.find((entry) => entry.path.endsWith("/release-evidence.json")), { mode, type });
+    Object.assign(f.entries.find((entry) => entry.path.endsWith("/release-evidence.json")), { mode, type });
     assert.throws(() => assessPublication(f), /Unsafe evidence entry/);
   }
 });
 
-test("PR CI excludes only the generated evidence paths", () => {
+test("source pull requests retain CI regardless of how many evidence paths changed", () => {
   const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const trigger = /^  pull_request:\n((?: {4}[^\n]*\n)*)/m.exec(workflow);
-  assert.ok(trigger, "CI must run for source pull requests");
-  const patterns = /^    paths-ignore:\n((?:      - [^\n]+\n)+)$/.exec(trigger[1]);
-  assert.ok(patterns, "generated evidence must avoid approval-required CI");
-  assert.deepEqual(patterns[1].trimEnd().split("\n").map((line) => line.slice(8)), [
-    "evidence/*/release-evidence.json", "evidence/*/release-evidence.md",
-    "evidence/*/index.json", "evidence/*/runs/*.json",
-  ]);
+  assert.match(workflow, /^  pull_request:\n  workflow_dispatch:/m);
 });
 
 test("source checkouts and unrelated publications survive an uncheckoutable evidence symlink", () => {
@@ -156,8 +154,7 @@ test("source checkouts and unrelated publications survive an uncheckoutable evid
 test("unrelated unsafe evidence does not block the publisher's selected release", () => {
   const f = fixture();
   const entry = { path: "evidence/unrelated/release-evidence.md", mode: "120000", type: "blob", sha: "1".repeat(40) };
-  f.baseTree.tree.push(entry);
-  f.headTree.tree.push(entry);
+  f.entries.push(entry);
   assert.equal(assessPublication(f).sourceBase, base);
 });
 
@@ -214,13 +211,10 @@ test("re-reads the PR after metadata inspection before attesting", () => {
   const api = (path) => {
     if (path.includes("/pulls/")) { const pull = structuredClone(f.pull); if (++reads > 1) pull.head.sha = "a".repeat(40); return pull; }
     if (path.endsWith("/git/ref/heads/main")) return { object: { sha: base } };
-    if (path.endsWith(`/git/commits/${head}`)) return { ...f.commit, tree: { sha: "head-tree" } };
-    if (path.endsWith(`/git/commits/${base}`)) return { tree: { sha: "base-tree" } };
-    if (path.includes("head-tree")) return f.headTree;
-    if (path.includes("base-tree")) return f.baseTree;
+    if (path.endsWith(`/git/commits/${head}`)) return f.commit;
     return gateApi()(path);
   };
-  assert.throws(() => validateSource(api, "example/releases", 1, head), /PR changed/);
+  assert.throws(() => validateSource(api, "example/releases", 1, head, (args) => git(...args)), /PR changed/);
 });
 
 test("obsolete PR events write no status; current events write only neutral admission", () => {
