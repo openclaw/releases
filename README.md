@@ -333,6 +333,15 @@ Evidence records do not store raw logs, provider payloads, live-channel
 transcripts, signing material, credentials, environment dumps, or downloaded
 release artifacts.
 
+The [source review ruleset](https://github.com/openclaw/releases/rules) requires
+approval from `@openclaw/release-managers-openclaw` for changes on `main`.
+It exempts only the four generated evidence path patterns listed above. The
+protected evidence workflows inspect the committed tree before generation or
+summary and
+accept only directories and ordinary, non-executable files. The publisher applies
+the same check to its candidate tree. Windows Store receipts are written and
+uploaded from the runner temporary directory.
+
 Both evidence workflows publish through pull requests with the existing ephemeral
 `GITHUB_TOKEN` and `contents:write`, `pull-requests:write`, and `statuses:write`
 permissions. They do not

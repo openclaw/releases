@@ -71,6 +71,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/openclaw-release-evidence"
           printf '%s\n' "$NOTES" > "$RUNNER_TEMP/openclaw-release-evidence/notes.md"
 
+      - name: Validate checked-out evidence files
+        run: node scripts/publication-source.mjs --check-evidence-tree
+
       - name: Generate release evidence
         env:
           GH_TOKEN: ${{ github.token }}

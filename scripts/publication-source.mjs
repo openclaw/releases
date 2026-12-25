@@ -10,6 +10,27 @@ function requireCondition(value, message) {
   if (!value) throw new Error(message);
 }
 
+function requireSafeEvidenceEntries(entries) {
+  for (const entry of entries) {
+    if (entry.path !== "evidence" && !entry.path.startsWith("evidence/")) continue;
+    const safe = (entry.type === "tree" && entry.mode === "040000") ||
+      (entry.type === "blob" && entry.mode === "100644");
+    requireCondition(safe, `Unsafe evidence entry: ${JSON.stringify(entry.path)}`);
+  }
+}
+
+function checkEvidenceTree() {
+  const result = execFileSync("git", ["ls-tree", "-r", "-t", "-z", "--full-tree", "HEAD", "--", "evidence"], {
+    encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+  });
+  const entries = result.split("\0").filter(Boolean).map((line) => {
+    const tab = line.indexOf("\t");
+    const [mode, type] = line.slice(0, tab).split(" ");
+    return { mode, type, path: line.slice(tab + 1) };
+  });
+  requireSafeEvidenceEntries(entries);
+}
+
 export function assessPublication({ repository, expectedHead, pull, main, commit, baseTree, headTree }) {
   requireCondition(pull.state === "open" && pull.head.sha === expectedHead, "PR closed or its head changed");
   requireCondition(pull.base.ref === "main" && pull.base.repo.full_name === repository, "Unexpected PR target");
@@ -21,6 +42,7 @@ export function assessPublication({ repository, expectedHead, pull, main, commit
     "Publication must have one parent matching its recorded base");
   requireCondition(main === sourceBase && pull.base.sha === main, "Publication source base is no longer current");
   requireCondition(baseTree.truncated === false && headTree.truncated === false, "Incomplete Git tree response");
+  requireSafeEvidenceEntries(headTree.tree);
   const entries = (tree) => new Map(tree.tree.filter((entry) => entry.type !== "tree")
     .map((entry) => [entry.path, `${entry.mode}:${entry.type}:${entry.sha}`]));
   const before = entries(baseTree);
@@ -109,6 +131,10 @@ function api(path, fields) {
 }
 
 function main() {
+  if (process.argv[2] === "--check-evidence-tree") {
+    checkEvidenceTree();
+    return;
+  }
   const publisher = process.argv[2] === "--publisher";
   const event = publisher ? null : JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
   const repository = process.env.GITHUB_REPOSITORY;

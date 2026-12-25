@@ -10,12 +10,13 @@ $invoke = [scriptblock]::Create([regex]::Replace($step.Groups['script'].Value, '
 $fixture = Join-Path ([IO.Path]::GetTempPath()) "central-store-workflow-$([guid]::NewGuid().ToString('N'))"
 $location = Get-Location
 $names = @('STORE_PRODUCT', 'APPROVED_SOURCE', 'MSSTORE_APPLICATION_ID', 'MSSTORE_TENANT_ID', 'MSSTORE_CLIENT_ID', 'MSSTORE_ASSERTION_FILE', 'BOOTSTRAP_SUBMISSION_ID',
-    'FIXTURE_RECEIPT_STATUS', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY')
+    'FIXTURE_RECEIPT_STATUS', 'RUNNER_TEMP', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY')
 $original = @{}
 foreach ($name in $names) { $original[$name] = [Environment]::GetEnvironmentVariable($name) }
 try {
     [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'scripts'))
-    [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'evidence'))
+    $env:RUNNER_TEMP = Join-Path $fixture 'runner-temp'
+    [void][IO.Directory]::CreateDirectory($env:RUNNER_TEMP)
     Copy-Item (Join-Path $repository 'scripts/MicrosoftStore.psm1') (Join-Path $fixture 'scripts/MicrosoftStore.psm1')
     # Run the real workflow argument wiring and product owner. Replace only the
     # external publisher so this proof cannot authenticate or create a draft.
@@ -25,7 +26,8 @@ param([string]$Channel, [string]$FlightId, [string]$BundlePath, [string]$Package
 [IO.File]::WriteAllText((Join-Path $PWD 'called.json'), (@{
     bootstrap = $BootstrapSubmissionId; channel = $Channel; flightId = $FlightId; bundle = [IO.Path]::GetFileName($BundlePath); identity = $PackageIdentityName
 } | ConvertTo-Json))
-[IO.File]::WriteAllText((Join-Path $PWD $EvidencePath), (@{ status = $env:FIXTURE_RECEIPT_STATUS; pendingSubmissionId = 'human-draft' } | ConvertTo-Json))
+[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($EvidencePath, $PWD.Path)))
+[IO.File]::WriteAllText([IO.Path]::GetFullPath($EvidencePath, $PWD.Path), (@{ status = $env:FIXTURE_RECEIPT_STATUS; pendingSubmissionId = 'human-draft' } | ConvertTo-Json))
 '@)
     Set-Location $fixture
     $env:MSSTORE_APPLICATION_ID = 'fixture'
@@ -51,7 +53,8 @@ param([string]$Channel, [string]$FlightId, [string]$BundlePath, [string]$Package
         }
         if ($called.bootstrap -cne $env:BOOTSTRAP_SUBMISSION_ID) { throw 'Bootstrap approval lost.' }
         if ($called.bundle -cne $case.bundleName) { throw 'Workflow changed the approved bundle.' }
-        $retained = Get-Content evidence/approved-source.json -Raw | ConvertFrom-Json
+        $retained = Get-Content (Join-Path $env:RUNNER_TEMP 'store-receipts/approved-source.json') -Raw | ConvertFrom-Json
+        if (Test-Path (Join-Path $fixture 'evidence')) { throw 'Store receipt was written inside the checkout.' }
         if ($retained.flightId -cne $case.flightId -or $retained.channel -cne $case.channel) {
             throw 'Workflow lost the approved Store destination from its receipt.'
         }

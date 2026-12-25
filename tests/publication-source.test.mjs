@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -58,6 +58,48 @@ for (const [name, mutate, error] of [
 ]) {
   test(`rejects ${name}`, () => { const f = fixture(); mutate(f); assert.throws(() => assessPublication(f), error); });
 }
+
+test("rejects symlink, executable, and submodule entries in publication evidence", () => {
+  for (const [mode, type] of [["120000", "blob"], ["100755", "blob"], ["160000", "commit"]]) {
+    const f = fixture();
+    Object.assign(f.headTree.tree.find((entry) => entry.path.endsWith("/release-evidence.json")), { mode, type });
+    assert.throws(() => assessPublication(f), /Unsafe evidence entry/);
+  }
+});
+
+test("both trusted evidence writers check the committed tree before generating or reading evidence", () => {
+  const checkout = mkdtempSync(join(tmpdir(), "publication-evidence-tree-"));
+  const runGit = (...args) => execFileSync("git", args, { cwd: checkout, stdio: "pipe" });
+  const cli = new URL("../scripts/publication-source.mjs", import.meta.url);
+  const validate = () => execFileSync(process.execPath, [cli.pathname, "--check-evidence-tree"], {
+    cwd: checkout, encoding: "utf8", stdio: "pipe",
+  });
+  try {
+    runGit("init", "--initial-branch=main");
+    runGit("config", "user.name", "Fixture");
+    runGit("config", "user.email", "fixture@example.invalid");
+    runGit("config", "commit.gpgsign", "false");
+    mkdirSync(join(checkout, "evidence", "test"), { recursive: true });
+    const record = join(checkout, "evidence", "test", "release-evidence.json");
+    writeFileSync(record, "{}\n");
+    runGit("add", ".");
+    runGit("commit", "-m", "Regular evidence");
+    assert.doesNotThrow(validate);
+    rmSync(record);
+    symlinkSync("../../outside", record);
+    runGit("add", ".");
+    runGit("commit", "-m", "Symlink evidence");
+    assert.throws(validate, /Unsafe evidence entry/);
+    for (const name of ["openclaw-release-evidence.yml", "openclaw-release-evidence-from-full-validation.yml"]) {
+      const workflow = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+      const preflight = workflow.indexOf("node scripts/publication-source.mjs --check-evidence-tree");
+      assert.ok(preflight >= 0 && preflight < workflow.indexOf("- name: Generate release evidence"));
+      assert.ok(preflight < workflow.indexOf("- name: Append run summary"));
+    }
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
+});
 
 test("neutral admission reads only current PR identity for any branch", () => {
   for (const ref of ["fix/readme", branch, "automation/release-evidence/invalid"]) {

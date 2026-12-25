@@ -121,17 +121,19 @@ try {
     if (-not $step.Success) { throw 'Recovery workflow entry point missing.' }
     $invoke = [scriptblock]::Create([regex]::Replace($step.Groups['script'].Value, '(?m)^ {10}', ''))
     [void][IO.Directory]::CreateDirectory((Join-Path $root 'scripts'))
-    [void][IO.Directory]::CreateDirectory((Join-Path $root 'evidence'))
     [IO.File]::WriteAllText((Join-Path $root 'scripts/Repair-MicrosoftStoreFlight.ps1'), @'
 param($Operation, $Product, $ApplicationId, $FlightId, $GroupId, $SubmissionId, $TenantId, $ClientId, $ClientAssertionFile, $EvidencePath)
-[IO.File]::WriteAllText((Join-Path $PWD $EvidencePath), (@{ operation=$Operation; product=$Product; flightId=$FlightId; groupId=$GroupId; submissionId=$SubmissionId } | ConvertTo-Json))
+[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($EvidencePath, $PWD.Path)))
+[IO.File]::WriteAllText([IO.Path]::GetFullPath($EvidencePath, $PWD.Path), (@{ operation=$Operation; product=$Product; flightId=$FlightId; groupId=$GroupId; submissionId=$SubmissionId } | ConvertTo-Json))
 '@)
-    $names = @('STORE_PRODUCT', 'OPERATION', 'FLIGHT_ID', 'GROUP_ID', 'SUBMISSION_ID', 'MSSTORE_TENANT_ID', 'MSSTORE_CLIENT_ID', 'MSSTORE_APPLICATION_ID', 'ASSERTION_PATH', 'GITHUB_STEP_SUMMARY')
+    $names = @('STORE_PRODUCT', 'OPERATION', 'FLIGHT_ID', 'GROUP_ID', 'SUBMISSION_ID', 'MSSTORE_TENANT_ID', 'MSSTORE_CLIENT_ID', 'MSSTORE_APPLICATION_ID', 'ASSERTION_PATH', 'RUNNER_TEMP', 'GITHUB_STEP_SUMMARY')
     $original = @{}
     $location = Get-Location
     try {
         foreach ($name in $names) { $original[$name] = [Environment]::GetEnvironmentVariable($name) }
         Set-Location $root
+        $env:RUNNER_TEMP = Join-Path $root 'runner-temp'
+        [void][IO.Directory]::CreateDirectory($env:RUNNER_TEMP)
         $env:FLIGHT_ID=$old; $env:GROUP_ID='123'; $env:MSSTORE_TENANT_ID='fixture'; $env:MSSTORE_CLIENT_ID='fixture'
         $env:MSSTORE_APPLICATION_ID='TESTPRODUCT'; $env:ASSERTION_PATH='assertion'; $env:GITHUB_STEP_SUMMARY=Join-Path $root 'summary'
         foreach ($product in @('gateway', 'companion')) {
@@ -139,7 +141,8 @@ param($Operation, $Product, $ApplicationId, $FlightId, $GroupId, $SubmissionId, 
                 $env:STORE_PRODUCT=$product; $env:OPERATION=$operation
                 $env:SUBMISSION_ID=if ($operation -eq 'migrate-empty-flight') { '456' } else { '' }
                 & $invoke
-                $called=Get-Content ./evidence/flight-recovery.json -Raw | ConvertFrom-Json
+                $called=Get-Content (Join-Path $env:RUNNER_TEMP 'store-receipts/flight-recovery.json') -Raw | ConvertFrom-Json
+                if (Test-Path (Join-Path $root 'evidence')) { throw 'Recovery receipt was written inside the checkout.' }
                 if ($called.operation -cne $operation -or $called.product -cne $product -or $called.flightId -cne $old -or
                     $called.groupId -cne '123' -or [string]$called.submissionId -cne $env:SUBMISSION_ID) { throw 'Recovery workflow changed approved inputs.' }
                 $passed++
