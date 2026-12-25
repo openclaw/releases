@@ -333,6 +333,21 @@ Evidence records do not store raw logs, provider payloads, live-channel
 transcripts, signing material, credentials, environment dumps, or downloaded
 release artifacts.
 
+The [source review ruleset](https://github.com/openclaw/releases/rules) requires
+approval from `@openclaw/release-managers-openclaw` for changes on `main`.
+It exempts only the four generated evidence path patterns listed above. Workflows
+check out source without materializing the evidence tree. Each evidence writer
+validates the selected release's committed entries before loading them and
+accepts only directories and ordinary, non-executable files. The publisher
+also validates the selected release in its candidate tree. Windows Store
+receipts are written and uploaded from the runner temporary directory.
+
+Repository writers can change data at the exempt paths. Verify release decisions
+against the linked workflow runs. If malformed evidence prevents a full local
+checkout, clone with `--sparse` and run
+`git sparse-checkout set --no-cone '/*' '!/evidence/'` to load the source. Repair
+the affected record through a pull request before loading its evidence.
+
 Both evidence workflows publish through pull requests with the existing ephemeral
 `GITHUB_TOKEN` and `contents:write`, `pull-requests:write`, and `statuses:write`
 permissions. They do not
@@ -371,8 +386,11 @@ Blocked or unconfirmed merges leave the PR and branch available and fail visibly
 Unrelated concurrent commits can be rebased; changes within the same evidence
 directory fail with a request to regenerate from current main. Even an unchanged
 local record is checked against fresh remote state before reporting success.
-Generated PR workflows may require approval; publication respects the repository's
-effective merge rules. Evidence commits do not trigger push-triggered Actions workflows. Auth repair
+GitHub requires approval for `pull_request` workflows triggered by the repository
+token. The publisher puts `[skip ci]` in its generated evidence commit so that
+optional PR workflows do not hold automatic publication for approval. It validates
+the candidate and posts the required admission status itself. Source CI retains
+its full pull request trigger and uses source-only checkouts. Auth repair
 verification must use a new, clearly labeled verification record because
 regenerating an existing release ID overwrites its stored evidence.
 

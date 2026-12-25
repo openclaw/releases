@@ -206,6 +206,10 @@ jobs:
         if: ${{ steps.reuse_preflight.outputs.value != 'true' }}
         uses: actions/checkout@v7
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           ref: ${{ github.sha }}
           path: release-tools
           persist-credentials: false
@@ -406,6 +410,10 @@ jobs:
       - name: Checkout release verification tools
         uses: actions/checkout@v7
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           path: release-tools
           persist-credentials: false
 

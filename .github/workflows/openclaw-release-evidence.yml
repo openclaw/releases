@@ -51,6 +51,10 @@ jobs:
       - name: Checkout release repo
         uses: actions/checkout@v7
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           fetch-depth: 0
           ref: main
           persist-credentials: true
@@ -69,6 +73,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/openclaw-release-evidence"
           printf '%s\n' "$INPUT_RUNS" > "$RUNNER_TEMP/openclaw-release-evidence/runs.txt"
           printf '%s\n' "$INPUT_NOTES" > "$RUNNER_TEMP/openclaw-release-evidence/notes.md"
+
+      - name: Load validated release evidence
+        run: node scripts/publication-source.mjs --prepare-evidence-tree "$RELEASE_ID"
 
       - name: Generate release evidence
         env:

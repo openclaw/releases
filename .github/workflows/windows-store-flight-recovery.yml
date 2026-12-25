@@ -42,6 +42,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - name: Check approval boundary and exact configured flight
@@ -85,17 +89,18 @@ jobs:
         run: |
           $draft = @{}
           if ($env:SUBMISSION_ID) { $draft.SubmissionId = $env:SUBMISSION_ID }
+          $receiptPath = Join-Path $env:RUNNER_TEMP 'store-receipts/flight-recovery.json'
           ./scripts/Repair-MicrosoftStoreFlight.ps1 -Operation $env:OPERATION -Product $env:STORE_PRODUCT `
             -ApplicationId $env:MSSTORE_APPLICATION_ID -FlightId $env:FLIGHT_ID -GroupId $env:GROUP_ID @draft `
             -TenantId $env:MSSTORE_TENANT_ID -ClientId $env:MSSTORE_CLIENT_ID -ClientAssertionFile $env:ASSERTION_PATH `
-            -EvidencePath ./evidence/flight-recovery.json
-          Get-Content ./evidence/flight-recovery.json >> $env:GITHUB_STEP_SUMMARY
+            -EvidencePath $receiptPath
+          Get-Content $receiptPath >> $env:GITHUB_STEP_SUMMARY
       - name: Retain recovery intent and verified result
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: store-flight-recovery-${{ inputs.product }}-${{ github.run_attempt }}
-          path: evidence/flight-recovery.json
+          path: ${{ runner.temp }}/store-receipts/flight-recovery.json
           if-no-files-found: warn
           retention-days: 90
       - name: Remove the short-lived assertion

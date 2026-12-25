@@ -10,7 +10,39 @@ function requireCondition(value, message) {
   if (!value) throw new Error(message);
 }
 
-export function assessPublication({ repository, expectedHead, pull, main, commit, baseTree, headTree }) {
+function requireSafeEvidenceEntries(entries, releaseId) {
+  const directory = `evidence/${releaseId}`;
+  for (const entry of entries) {
+    const ancestor = entry.path === "evidence" || entry.path === directory || entry.path === `${directory}/runs`;
+    if (!ancestor && !entry.path.startsWith(`${directory}/`)) continue;
+    const safe = (entry.type === "tree" && entry.mode === "040000") ||
+      (!ancestor && entry.type === "blob" && entry.mode === "100644");
+    requireCondition(safe, `Unsafe evidence entry: ${JSON.stringify(entry.path)}`);
+  }
+}
+
+function readGit(args) {
+  return execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+}
+
+function readEvidenceEntries(ref, releaseId, git = readGit) {
+  const directory = `evidence/${releaseId}`;
+  const root = git(["ls-tree", "-z", "--full-tree", ref, "--", "evidence"]);
+  const selected = git(["ls-tree", "-r", "-t", "-z", "--full-tree", ref, "--", directory]);
+  return (root + selected).split("\0").filter(Boolean).map((line) => {
+    const tab = line.indexOf("\t");
+    const [mode, type, sha] = line.slice(0, tab).split(" ");
+    return { mode, type, sha, path: line.slice(tab + 1) };
+  });
+}
+
+function prepareEvidenceTree(releaseId) {
+  requireCondition(typeof releaseId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(releaseId), "Invalid release ID");
+  requireSafeEvidenceEntries(readEvidenceEntries("HEAD", releaseId), releaseId);
+  readGit(["sparse-checkout", "set", "--no-cone", "/*", "!/evidence/*", `/evidence/${releaseId}/`]);
+}
+
+export function assessPublication({ repository, expectedHead, pull, main, commit, changedPaths, entriesForRelease }) {
   requireCondition(pull.state === "open" && pull.head.sha === expectedHead, "PR closed or its head changed");
   requireCondition(pull.base.ref === "main" && pull.base.repo.full_name === repository, "Unexpected PR target");
   requireCondition(pull.head.repo?.full_name === repository, "Reserved publication branch must belong to this repository");
@@ -20,24 +52,19 @@ export function assessPublication({ repository, expectedHead, pull, main, commit
   requireCondition(commit.sha === expectedHead && commit.parents.length === 1 && commit.parents[0].sha === sourceBase,
     "Publication must have one parent matching its recorded base");
   requireCondition(main === sourceBase && pull.base.sha === main, "Publication source base is no longer current");
-  requireCondition(baseTree.truncated === false && headTree.truncated === false, "Incomplete Git tree response");
-  const entries = (tree) => new Map(tree.tree.filter((entry) => entry.type !== "tree")
-    .map((entry) => [entry.path, `${entry.mode}:${entry.type}:${entry.sha}`]));
-  const before = entries(baseTree);
-  const after = entries(headTree);
-  // Compare path entries directly: rename detection must not hide an outside deletion.
-  const changed = [...new Set([...before.keys(), ...after.keys()])].filter((path) => before.get(path) !== after.get(path));
-  requireCondition(changed.length > 0, "Publication has no changed evidence");
-  const directory = /^evidence\/([A-Za-z0-9][A-Za-z0-9._-]*)\//.exec(changed[0]);
+  requireCondition(changedPaths.length > 0, "Publication has no changed evidence");
+  const directory = /^evidence\/([A-Za-z0-9][A-Za-z0-9._-]*)\//.exec(changedPaths[0]);
   requireCondition(directory, "Publication changes a path outside release evidence");
   const releaseId = directory[1];
   const prefix = `evidence/${releaseId}/`;
-  requireCondition(changed.every((path) => path.startsWith(prefix)), "Publication changes paths outside one release");
+  requireCondition(changedPaths.every((path) => path.startsWith(prefix)), "Publication changes paths outside one release");
+  const entries = entriesForRelease(releaseId);
+  requireSafeEvidenceEntries(entries, releaseId);
   const key = createHash("sha1").update(`blob ${Buffer.byteLength(releaseId)}\0${releaseId}`).digest("hex");
   requireCondition(key === releaseKey, "Release ID does not match the reserved branch");
-  requireCondition(headTree.tree.some((entry) => entry.path === prefix.slice(0, -1) && entry.type === "tree" && entry.sha === evidenceTree),
+  requireCondition(entries.some((entry) => entry.path === prefix.slice(0, -1) && entry.type === "tree" && entry.sha === evidenceTree),
     "Evidence subtree does not match the reserved branch");
-  requireCondition(headTree.tree.some((entry) => entry.path === `${prefix}release-evidence.json` && entry.type === "blob"),
+  requireCondition(entries.some((entry) => entry.path === `${prefix}release-evidence.json` && entry.type === "blob"),
     "Release evidence record is missing");
   return { description: "Publication is based on current main", generated: true, sourceBase };
 }
@@ -69,16 +96,16 @@ export function requireStrictGate(api, repository) {
   }
 }
 
-export function validateSource(api, repository, number, expectedHead) {
+export function validateSource(api, repository, number, expectedHead, git = readGit) {
   const pull = api(`repos/${repository}/pulls/${number}`);
   let inputs = { repository, expectedHead, pull };
   if (pull.head.ref.startsWith(PREFIX)) {
     const main = api(`repos/${repository}/git/ref/heads/main`).object.sha;
     const commit = api(`repos/${repository}/git/commits/${expectedHead}`);
-    const base = api(`repos/${repository}/git/commits/${main}`);
     inputs = { ...inputs, main, commit,
-      baseTree: api(`repos/${repository}/git/trees/${base.tree.sha}?recursive=1`),
-      headTree: api(`repos/${repository}/git/trees/${commit.tree.sha}?recursive=1`) };
+      changedPaths: git(["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", "-z", main, expectedHead, "--"])
+        .split("\0").filter(Boolean),
+      entriesForRelease: (releaseId) => readEvidenceEntries(expectedHead, releaseId, git) };
   }
   const result = assessPublication(inputs);
   requireStrictGate(api, repository);
@@ -109,6 +136,10 @@ function api(path, fields) {
 }
 
 function main() {
+  if (process.argv[2] === "--prepare-evidence-tree") {
+    prepareEvidenceTree(process.argv[3]);
+    return;
+  }
   const publisher = process.argv[2] === "--publisher";
   const event = publisher ? null : JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
   const repository = process.env.GITHUB_REPOSITORY;

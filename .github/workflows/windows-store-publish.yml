@@ -52,6 +52,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - name: Require the configured release-manager approval boundary
@@ -164,6 +168,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            /*
+            !/evidence/
+          sparse-checkout-cone-mode: false
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
       - name: Create source artifact reader
@@ -251,13 +259,14 @@ jobs:
           $destination = @{ Channel = $approved.channel }
           if ($approved.channel -ceq 'development') { $destination.FlightId = $approved.flightId }
           if ($env:BOOTSTRAP_SUBMISSION_ID) { $destination.BootstrapSubmissionId = $env:BOOTSTRAP_SUBMISSION_ID }
+          $receiptPath = Join-Path $env:RUNNER_TEMP 'store-receipts/store-submission.json'
           ./scripts/Submit-MicrosoftStore.ps1 -BundlePath (Join-Path ./store $approved.bundleName) `
             @destination `
             -ApplicationId $env:MSSTORE_APPLICATION_ID -TenantId $env:MSSTORE_TENANT_ID -ClientId $env:MSSTORE_CLIENT_ID `
             -PackageIdentityName $config.identityName -Publisher $config.publisher `
-            -ClientAssertionFile $env:MSSTORE_ASSERTION_FILE -EvidencePath ./evidence/store-submission.json
-          [IO.File]::WriteAllText((Join-Path $PWD 'evidence/approved-source.json'), ($approved | ConvertTo-Json -Depth 10))
-          $receipt = Get-Content ./evidence/store-submission.json -Raw | ConvertFrom-Json
+            -ClientAssertionFile $env:MSSTORE_ASSERTION_FILE -EvidencePath $receiptPath
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'store-receipts/approved-source.json'), ($approved | ConvertTo-Json -Depth 10))
+          $receipt = Get-Content $receiptPath -Raw | ConvertFrom-Json
           if ($receipt.status -ceq 'blocked') {
             'blocked=true' >> $env:GITHUB_OUTPUT
             @(
@@ -272,8 +281,8 @@ jobs:
         with:
           name: windows-store-submission-${{ inputs.product }}-${{ github.run_attempt }}
           path: |
-            evidence/store-submission.json
-            evidence/approved-source.json
+            ${{ runner.temp }}/store-receipts/store-submission.json
+            ${{ runner.temp }}/store-receipts/approved-source.json
           if-no-files-found: warn
           retention-days: 90
       - name: Remove the short-lived assertion
