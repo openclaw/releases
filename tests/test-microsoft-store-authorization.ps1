@@ -68,6 +68,7 @@ function New-Fixture([string]$Product, [switch]$Promotion, [switch]$Beta, [switc
     }
     $fixture = [pscustomobject]@{
         product = $Product; directory = $directory; run = $run; source = $source; tagCommit = $sha; draft = $false; mainHistory = $true
+        sameNameBranchCommit = ''
         channel = if ($Beta -or $Alpha) { 'development' } else { 'production' }
         flightId = '33333333-3333-3333-3333-333333333333'; developmentEnabled = 'true'
         packagingPublished = $true; packagingReleaseCommit = $pipeline
@@ -114,7 +115,12 @@ function New-Fixture([string]$Product, [switch]$Promotion, [switch]$Beta, [switc
         }
         if ($Path -like 'git/ref/tags/*') { return [pscustomobject]@{ object = [pscustomobject]@{ type = 'tag'; sha = 'c' * 40 } } }
         if ($Path -like 'git/tags/*') { return [pscustomobject]@{ tag = "v$($state.source.packageVersion)"; object = [pscustomobject]@{ type = 'commit'; sha = $state.tagCommit }; verification = [pscustomobject]@{ verified = $true } } }
-        if ($Path -like 'commits/*') { return [pscustomobject]@{ sha = if ($state.product -ceq 'gateway') { $state.packagingReleaseCommit } else { $state.tagCommit } } }
+        if ($Path -like 'commits/*') {
+            $commit = if ($state.sameNameBranchCommit -and $Path -cnotlike 'commits/refs/tags/*') {
+                $state.sameNameBranchCommit
+            } elseif ($state.product -ceq 'gateway') { $state.packagingReleaseCommit } else { $state.tagCommit }
+            return [pscustomobject]@{ sha = $commit }
+        }
         throw "Unexpected external API request: $Repository/$Path"
     }.GetNewClosure())
     $fixture | Add-Member download ({
@@ -219,6 +225,15 @@ try {
         $fixture.source.runAttempt = 2
         Assert-Fails { Get-Source $fixture } 'attempt'
     }
+    Test-Case 'Companion authorizes the published tag when a branch has the same name' {
+        $fixture = New-Fixture companion
+        $fixture.sameNameBranchCommit = $fixture.run.head_sha
+        $fixture.tagCommit = 'd' * 40
+        Assert-Fails { Get-Source $fixture } 'release tag no longer matches'
+        $fixture.sameNameBranchCommit = 'e' * 40
+        $fixture.tagCommit = $fixture.run.head_sha
+        Get-Source $fixture | Out-Null
+    }
     foreach ($product in @('gateway', 'companion')) {
         Test-Case "$product tag named main cannot impersonate main-branch history" {
             $fixture = New-Fixture $product -Promotion
@@ -286,6 +301,15 @@ try {
             }
             Assert-Fails { Get-Source $fixture } 'attempt|witness|missing|channel|published'
         }
+    }
+    Test-Case 'Gateway Development authorizes the packaging tag when a branch has the same name' {
+        $fixture = New-Fixture gateway -Beta
+        $fixture.sameNameBranchCommit = $fixture.run.head_sha
+        $fixture.packagingReleaseCommit = 'd' * 40
+        Assert-Fails { Get-Source $fixture } 'published packaging GitHub prerelease'
+        $fixture.sameNameBranchCommit = 'e' * 40
+        $fixture.packagingReleaseCommit = $fixture.run.head_sha
+        Get-Source $fixture | Out-Null
     }
     Test-Case 'Automatic Development is opt-in and is rechecked after approval' {
         $fixture = New-Fixture gateway -Beta

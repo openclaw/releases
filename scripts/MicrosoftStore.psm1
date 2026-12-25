@@ -67,7 +67,7 @@ function Assert-PublishedStoreSource {
             throw 'Gateway signed tag does not match the selected source.'
         }
     } else {
-        $resolved = & $ApiInvoker $Repository "commits/$Tag"
+        $resolved = & $ApiInvoker $Repository "commits/refs/tags/$Tag"
         if ($resolved.sha -cne $Commit) { throw 'Companion release tag no longer matches its Store witness.' }
     }
 }
@@ -205,7 +205,7 @@ function Get-AuthorizedStoreSource {
         $bundleName = [string]$witness.bundleName
         if ($development) {
             $release = & $ApiInvoker $config.repository "releases/tags/$($witness.releaseTag)"
-            $packagingCommit = & $ApiInvoker $config.repository "commits/$($witness.releaseTag)"
+            $packagingCommit = & $ApiInvoker $config.repository "commits/refs/tags/$($witness.releaseTag)"
             if ($release.tag_name -cne $witness.releaseTag -or $release.draft -ne $false -or $release.prerelease -ne $true -or
                 -not $release.published_at -or $packagingCommit.sha -cne $run.head_sha) {
                 throw 'Development delivery requires the published packaging GitHub prerelease at this pipeline commit.'
