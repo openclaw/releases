@@ -266,7 +266,19 @@ jobs:
           export RELEASE_SHA RELEASE_TAG RELEASE_MAIN_REF
           git fetch --no-tags origin "+refs/heads/${PUBLIC_RELEASE_BRANCH}:refs/remotes/origin/${PUBLIC_RELEASE_BRANCH}"
           check_log="${RUNNER_TEMP}/openclaw-npm-release-check.log"
-          if pnpm release:openclaw:npm:check 2>&1 | tee "${check_log}"; then
+          check=(pnpm release:openclaw:npm:check)
+          if [[ "$RELEASE_TAG" == v2026.12.21 ]]; then
+            # Match openclaw/openclaw#232791: only Playwright's two starter specs differ.
+            original=$(git hash-object scripts/openclaw-npm-release-check.ts)
+            if [[ "$RELEASE_SHA" != 65b513ad40242d1357f02104f3d2a30d1681f6d6 || "$original" != 43d5cc0b4e2f1d5247fb5ec059df12a9b85be976 ]]; then
+              echo "Unexpected v2026.12.21 source $RELEASE_SHA or npm checker $original" >&2
+              exit 1
+            fi
+            fixed=scripts/openclaw-npm-release-check-2026.12.21.ts
+            git cat-file blob 701801b0bb186c35534a7d64c102805db10c88ee > "$fixed"
+            check=(node --import ./scripts/tsx.mjs "$fixed")
+          fi
+          if "${check[@]}" 2>&1 | tee "${check_log}"; then
             exit 0
           fi
           if [[ "${ALLOW_LATE_CALVER_RECOVERY}" != "true" ]] || ! grep -Fq "must be within" "${check_log}"; then
