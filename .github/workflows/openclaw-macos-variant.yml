@@ -275,6 +275,8 @@ jobs:
               exit 1
             fi
             fixed=scripts/openclaw-npm-release-check-2026.12.21.ts
+            # Apple signing requires a clean checkout, including untracked files.
+            trap 'rm -f "$fixed"' EXIT
             git cat-file blob 701801b0bb186c35534a7d64c102805db10c88ee > "$fixed"
             check=(node --import ./scripts/tsx.mjs "$fixed")
           fi
