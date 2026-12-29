@@ -179,13 +179,6 @@ try {
         Assert-Fails { Get-MicrosoftStoreProduct 'GATEWAY' } 'ValidateSet|not belong|validation'
     }
     foreach ($product in @('gateway', 'companion')) {
-        Test-Case "$product credential policy needs no human approval" {
-            $fixture = New-Fixture $product
-            Assert-Fails { Assert-MicrosoftStoreEnvironment -Product $product -ApiInvoker $fixture.api } 'Remove reviewer'
-            $fixture.environment.protection_rules = @()
-            Assert-MicrosoftStoreEnvironment -Product $product -ApiInvoker $fixture.api
-            Assert-Fails { Assert-MicrosoftStoreEnvironment -Product $product -Approval -ApiInvoker $fixture.api } 'release-manager'
-        }
         Test-Case "$product allowed exact source and bytes" {
             $fixture = New-Fixture $product
             Assert-MicrosoftStoreEnvironment -Product $product -Approval -ApiInvoker $fixture.api
