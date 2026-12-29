@@ -29,6 +29,7 @@ function Invoke-PolicyApi([string]$Path, [string]$Method = 'GET', $Body) {
     } finally { if ($file) { Remove-Item -LiteralPath $file -Force } }
 }
 $policy = (Get-Content (Join-Path $PSScriptRoot '../config/windows-store-environments.json') -Raw | ConvertFrom-Json).'microsoft-store-approval'
+$policy.prevent_self_review = $windows
 if ($Phase -ceq 'prepare') {
     Invoke-PolicyApi "environments/$gate" PUT $policy | Out-Null
     $required = @(@{ name = 'main'; type = 'branch' })
@@ -71,7 +72,7 @@ $readback = Invoke-PolicyApi "environments/$gate"
 $rules = @($readback.protection_rules | Where-Object type -CEQ 'required_reviewers')
 if ($rules.Count -ne 1 -or @($rules[0].reviewers).Count -ne 1 -or
     $rules[0].reviewers[0].type -cne 'Team' -or $rules[0].reviewers[0].reviewer.id -ne 16590423 -or
-    $readback.can_admins_bypass -ne $false) { throw 'Stable approval protection readback failed; no credential gate was changed.' }
+    $readback.can_admins_bypass -ne $false -or $rules[0].prevent_self_review -ne $policy.prevent_self_review) { throw 'Stable approval protection readback failed; no credential gate was changed.' }
 if ($Phase -ceq 'cutover') {
     foreach ($name in $credentials) {
         $current = Invoke-PolicyApi "environments/$name"

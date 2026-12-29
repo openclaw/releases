@@ -305,7 +305,9 @@ Node repository and Development Store flights run without release-manager gates.
 Stable signing requires `stable-signing-approval` in the Node repository;
 production Store submission requires `microsoft-store-approval` here. Existing
 stable final-publication and explicit manual flight-recovery approvals remain.
-The new approval-only environments contain no secrets, variables, or OIDC trust.
+Windows retains its prevent-self-review policy and all three approval stages
+for stable signing, asset preparation, and publication. The new approval-only
+environments contain no secrets, variables, or OIDC trust.
 The existing signing/Store environments and Entra subjects do not change.
 
 A repository administrator performs this one-time GitHub-only rollout. The

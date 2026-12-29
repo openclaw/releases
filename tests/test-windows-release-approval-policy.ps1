@@ -25,9 +25,9 @@ function global:gh {
     } elseif ($path -like '*environments/*') {
         $gate = $path -like '*-approval'
         if (-not $gate -and $method -ceq 'PUT') { $global:PolicyTest_credentialWrites[$path] = $body }
-        $rules = if ($gate) { @(@{ type = 'required_reviewers'; reviewers = $global:PolicyTest_reviewers }) }
+        $rules = if ($gate) { @(@{ type = 'required_reviewers'; reviewers = $global:PolicyTest_reviewers; prevent_self_review = $path -like '*stable-signing-approval' }) }
             elseif ($global:PolicyTest_credentialWrites.ContainsKey($path)) { @() }
-            else { @(@{ type = 'required_reviewers'; reviewers = $global:PolicyTest_reviewers }) }
+            else { @(@{ type = 'required_reviewers'; reviewers = $global:PolicyTest_reviewers; prevent_self_review = $path -like '*stable-signing-approval' }) }
         @{ can_admins_bypass = $false; protection_rules = @($rules); deployment_branch_policy = @{ custom_branch_policies = $true; protected_branches = $false } }
     } else { throw "Unexpected policy API call: $path" }
     $response | ConvertTo-Json -Depth 20
@@ -55,6 +55,9 @@ try {
                 if (@($write.reviewers).Count -ne 0 -or $write.wait_timer -ne 0 -or $write.can_admins_bypass -ne $false -or $write.deployment_branch_policy.custom_branch_policies -ne $true) {
                     throw 'Cutover changed unrelated environment policy or retained approval.'
                 }
+            }
+            foreach ($call in @($global:PolicyTest_calls | Where-Object { $_.method -ceq 'PUT' -and $_.path -like '*-approval' })) {
+                if ($call.body.prevent_self_review -ne ($repository -ceq 'openclaw/openclaw-windows-node')) { throw 'Stable self-review policy changed.' }
             }
             if ($scenario -ceq 'preview' -and $global:PolicyTest_calls.Count -ne 0) { throw 'Preview touched GitHub.' }
         }
