@@ -29,7 +29,16 @@ concurrency:
   group: microsoft-store-${{ inputs.product }}
   cancel-in-progress: false
 jobs:
+  approve-recovery:
+    if: github.repository == 'openclaw/releases' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: microsoft-store-approval
+    permissions: {}
+    steps:
+      - run: echo "Manual Store flight recovery approved."
+
   recover:
+    needs: approve-recovery
     if: github.repository == 'openclaw/releases' && github.ref == 'refs/heads/main'
     name: Approve exact Development flight recovery
     runs-on: ubuntu-latest
@@ -58,6 +67,7 @@ jobs:
         run: |
           Import-Module ./scripts/MicrosoftStore.psm1
           Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT
+          Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT -Approval
           if ([guid]$env:EXPECTED_FLIGHT -eq [guid]::Empty -or [guid]$env:EXPECTED_FLIGHT -ne [guid]$env:CONFIGURED_FLIGHT) {
             throw 'Configured flight changed; request a fresh approval.'
           }

@@ -23,8 +23,9 @@ gh workflow run windows-store-publish.yml --repo openclaw/releases --ref main `
 Use `product=companion` for the Companion Store product. A successful dispatch
 means only that the request was accepted, not that Microsoft accepted a package.
 Use `product=gateway -f channel=development` for a beta flight request. Both
-Gateway destinations use the same protected `microsoft-store-gateway` environment
-and require release-manager approval; selecting Development never bypasses it.
+Gateway destinations use the same `microsoft-store-gateway` credential environment
+without a release-manager gate. Production submission requires the separate
+`microsoft-store-approval` gate.
 
 The source job checks the actual environment protection, published source,
 artifact identity, package identity/version, and bundle bytes without Store
@@ -49,7 +50,7 @@ accepted commit.
 
 The main-branch source review rule requires release-manager approval for changes
 to the publisher and other source. The Store environment separately requires
-approval of the selected product, source and package bytes before credential
+approval of the selected production product, source and package bytes before credential
 use. The evidence workflows publish data-only pull requests through their
 existing repository token.
 
@@ -64,8 +65,9 @@ If Partner Center already has a pending submission for the destination (a
 draft, a submission in certification, or an unfinished rollout), the approved
 run submits nothing and records `status=blocked` with the pending submission ID.
 The publisher never replaces that submission. The run then requests the same
-release again, so a new run waits for approval; approve it once the pending
-submission is finished or deleted in Partner Center. It skips that request when
+release again; a production run requires approval again, while Development
+retries without release-manager approval once the pending submission is finished
+or deleted in Partner Center. It skips that request when
 a newer request for the product is already queued.
 
 ## Companion alpha Development flight
@@ -75,7 +77,9 @@ Configure repository variables `MSSTORE_COMPANION_DEVELOPMENT_FLIGHT_ID` and
 `MSSTORE_COMPANION_DEVELOPMENT_ENABLED` in `openclaw/releases`. Leave activation
 unset or `false` until manual qualification. The flight GUID must belong to the
 Companion product; it is never taken from the Gateway configuration or caller.
-Requests still require the protected `microsoft-store-companion` approval.
+Development requests do not require release-manager approval. Production requests
+require the separate `microsoft-store-approval` gate. Both retain the existing
+`microsoft-store-companion` credential environment and OIDC subject.
 
 The source must retain its unsigned `OpenClaw.msixbundle` and current-attempt
 `store-release-source-<attempt>` witness. Central validation binds the published
@@ -107,8 +111,8 @@ environment overrides or caller inputs:
   set to `true` to admit automated beta requests. Case variants of `true` work.
 
 After setup, use an explicit manual request with `channel=development` and
-`automatic=false` for qualification. It still validates the source and requires
-release-manager approval. Use the protected first-flight bootstrap below; ordinary publishing never adopts
+`automatic=false` for qualification. It still validates the source but does not
+require release-manager approval. Use the protected first-flight bootstrap below; ordinary publishing never adopts
 or deletes a foreign draft. Verify commit
 acceptance, certification, and an enrolled tester's real Store install/upgrade
 with retained data before activating automation. Neither an existing flight nor
@@ -149,11 +153,12 @@ source-review ruleset is managed separately from this Store cutover.
 
 1. Verify `@openclaw/release-managers-openclaw` is team ID `16590423` and has
    access to review deployments in `openclaw/releases`.
-2. Create/update both environments from `config/windows-store-environments.json`.
+2. Create/update the environments from `config/windows-store-environments.json`.
    For each, create the single deployment branch policy `{ "name": "main",
    "type": "branch" }` and remove other patterns. The templates allow an initiating
    release manager to approve, matching Node's existing stable-promotion policy;
-   they still permit only the named team. Set prevent-self-review if a separate
+   only `microsoft-store-approval` requires the named team; credential environments
+   have no reviewers or wait timers. Set prevent-self-review if a separate
    deployment initiator/approver is desired. App-dispatched jobs do not by themselves
    prove two distinct upstream humans.
 3. Set `MSSTORE_TENANT_ID`, `MSSTORE_CLIENT_ID`, and `MSSTORE_APPLICATION_ID` as
@@ -267,7 +272,7 @@ gh workflow run windows-store-publish.yml --repo openclaw/releases --ref main \
 ```
 
 The initial ID appears in the run title and approval summary. It is accepted only
-for manual Development requests. After release-manager approval, the publisher
+for manual Development requests. On that explicit manual request, the publisher
 requires that exact pending ID, no published flight submission, and an empty
 `PendingCommit` draft for the configured flight. It updates that draft directly;
 it does not POST another submission or delete the initial draft on failure.
@@ -287,3 +292,49 @@ API contracts:
 [create a flight without a submission](https://learn.microsoft.com/en-us/windows/uwp/monetize/create-a-flight),
 [delete only a flight submission](https://learn.microsoft.com/en-us/windows/uwp/monetize/delete-a-flight-submission),
 [list flights](https://learn.microsoft.com/en-us/windows/uwp/monetize/get-flights-for-an-app).
+
+
+## Stable-only approval rollout
+
+Windows Companion CI calls this repository directly through
+`submit-microsoft-store.yml` -> `windows-store-publish.yml`; core's
+`windows-node-release.yml` is not part of that handoff.
+
+Release approval is separate from credential access. Alpha/beta signing in the
+Node repository and Development Store flights run without release-manager gates.
+Stable signing requires `stable-signing-approval` in the Node repository;
+production Store submission requires `microsoft-store-approval` here. Existing
+stable final-publication and explicit manual flight-recovery approvals remain.
+The new approval-only environments contain no secrets, variables, or OIDC trust.
+The existing signing/Store environments and Entra subjects do not change.
+
+A repository administrator performs this one-time GitHub-only rollout. The
+command previews without `-Apply`; it does not modify Azure or publish releases.
+
+1. Before merging the workflow changes, create the protected approval-only gates:
+
+   ```powershell
+   ./scripts/Set-WindowsReleaseApprovalPolicy.ps1 -Repository openclaw/releases -Phase prepare -Apply
+   ./scripts/Set-WindowsReleaseApprovalPolicy.ps1 -Repository openclaw/openclaw-windows-node -Phase prepare -Apply
+   ```
+
+2. Merge the matching workflow changes in both repositories. Keep the old
+   credential-environment reviewers until these changes are on `main`.
+3. Pause release dispatch, finish/cancel active release and Store workflows, and
+   run the cutover. It verifies the merged routing and stable reviewers before
+   removing reviewers/wait timers from the existing credential environments.
+   Branch policies, environment variables, secrets, and OIDC subjects are preserved.
+
+   ```powershell
+   ./scripts/Set-WindowsReleaseApprovalPolicy.ps1 -Repository openclaw/releases -Phase cutover -Apply
+   ./scripts/Set-WindowsReleaseApprovalPolicy.ps1 -Repository openclaw/openclaw-windows-node -Phase cutover -Apply
+   ```
+
+4. Read the verified result, resume dispatch, and check a new Development run
+   skips the stable approval job while a stable run waits there. Existing queued
+   runs are not upgraded by merging workflow changes; use new runs after cutover.
+
+If a command fails, inspect the named GitHub environment/run before retrying.
+A partial cutover can leave extra approval waits, not a reason to remove stable
+protection manually. This rollout changes GitHub approval placement only, not
+Store certification, production eligibility, artifact/signature checks, or Azure trust.
