@@ -28,7 +28,7 @@ function Assert-MicrosoftStoreEnvironment {
         [scriptblock]$ApiInvoker = ${function:Invoke-StoreGitHubApi}
     )
     $config = Get-MicrosoftStoreProduct $Product
-    if ($Approval) { $config.environment = 'microsoft-store-approval' }
+    if ($Approval) { $config.environment = 'release-evidence' }
     $environment = & $ApiInvoker 'openclaw/releases' "environments/$($config.environment)"
     $rules = @($environment.protection_rules | Where-Object type -CEQ 'required_reviewers')
     $reviewers = @($rules | ForEach-Object { $_.reviewers })
@@ -38,7 +38,7 @@ function Assert-MicrosoftStoreEnvironment {
             throw "Configure $($config.environment) with only the OpenClaw release-manager team and no administrator bypass."
         }
     } elseif ($rules.Count -ne 0 -or @($environment.protection_rules | Where-Object type -CEQ 'wait_timer').Count -ne 0) {
-        throw "Remove reviewer and wait-timer gates from $($config.environment); stable approval belongs to microsoft-store-approval."
+        throw "Remove reviewer and wait-timer gates from $($config.environment); stable approval belongs to release-evidence."
     }
     if ($environment.deployment_branch_policy.custom_branch_policies -ne $true -or
         $environment.deployment_branch_policy.protected_branches -ne $false) {

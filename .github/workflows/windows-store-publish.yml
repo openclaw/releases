@@ -72,7 +72,7 @@ jobs:
           }
           Import-Module ./scripts/MicrosoftStore.psm1
           Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT
-          if ($env:STORE_CHANNEL -ceq 'production') { Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT -Approval }
+          if ($env:STORE_CHANNEL -ieq 'production') { Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT -Approval }
       - name: Create source artifact reader
         id: reader
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
@@ -153,11 +153,11 @@ jobs:
           retention-days: 90
 
   approve-production:
-    name: Approve stable Store publication
+    name: Approve ${{ inputs.product }} · ${{ fromJSON(needs.source.outputs.source_json).releaseTag }} · artifact ${{ needs.source.outputs.artifact_id }}
     needs: source
     if: fromJSON(needs.source.outputs.source_json).channel == 'production'
     runs-on: ubuntu-latest
-    environment: microsoft-store-approval
+    environment: release-evidence
     permissions: {}
     steps:
       - run: echo "Stable Store publication approved."
@@ -167,7 +167,7 @@ jobs:
     needs: [source, approve-production]
     if: >-
       !cancelled() && needs.source.result == 'success' &&
-      (needs.approve-production.result == 'success' ||
+      ((fromJSON(needs.source.outputs.source_json).channel == 'production' && needs.approve-production.result == 'success') ||
        (fromJSON(needs.source.outputs.source_json).channel == 'development' && needs.approve-production.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -243,7 +243,7 @@ jobs:
           }
           Import-Module ./scripts/MicrosoftStore.psm1
           Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT
-          if ($env:STORE_CHANNEL -ceq 'production') { Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT -Approval }
+          if ($env:STORE_CHANNEL -ieq 'production') { Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT -Approval }
       - name: Request the environment-bound Store assertion
         id: oidc
         shell: pwsh
@@ -310,9 +310,9 @@ jobs:
           if ($env:ASSERTION_PATH) { Remove-Item -LiteralPath $env:ASSERTION_PATH -Force -ErrorAction SilentlyContinue }
 
   request-again:
-    name: Wait for approval again while Partner Center is busy
+    name: Retry while Partner Center is busy
     needs: publish
-    if: needs.publish.outputs.blocked == 'true'
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.blocked == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -327,6 +327,7 @@ jobs:
           STORE_CHANNEL: ${{ inputs.channel }}
           STORE_AUTOMATIC: ${{ inputs.automatic && 'true' || 'false' }}
         run: |
+          if ($env:STORE_CHANNEL -ieq 'development') { Start-Sleep -Seconds 300 }
           # The product queue keeps only the newest pending run, so a copy of
           # this request must not displace a newer release.
           $newer = @(gh run list --repo $env:GITHUB_REPOSITORY --workflow windows-store-publish.yml --limit 50 `
