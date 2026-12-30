@@ -181,7 +181,7 @@ try {
     foreach ($product in @('gateway', 'companion')) {
         Test-Case "$product allowed exact source and bytes" {
             $fixture = New-Fixture $product
-            Assert-MicrosoftStoreEnvironment -Product $product -ApiInvoker $fixture.api
+            Assert-MicrosoftStoreEnvironment -Product $product -Approval -ApiInvoker $fixture.api
             $source = Get-Source $fixture
             $approved = Confirm-AuthorizedStoreBundle -Source $source -Directory $fixture.directory
             $fresh = Confirm-AuthorizedStoreBundle -Source (Get-Source $fixture) -Directory $fixture.directory -ApprovedSource $approved
@@ -212,7 +212,7 @@ try {
                     'tag deployment' { $fixture.branches[0].type = 'tag' }
                     'wildcard deployment' { $fixture.branches[0].name = '*' }
                 }
-                Assert-Fails { Assert-MicrosoftStoreEnvironment -Product $product -ApiInvoker $fixture.api } 'release-manager|bypass|exact main'
+                Assert-Fails { Assert-MicrosoftStoreEnvironment -Product $product -Approval -ApiInvoker $fixture.api } 'release-manager|bypass|exact main'
             }
         }
     }

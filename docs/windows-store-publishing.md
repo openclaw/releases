@@ -23,8 +23,9 @@ gh workflow run windows-store-publish.yml --repo openclaw/releases --ref main `
 Use `product=companion` for the Companion Store product. A successful dispatch
 means only that the request was accepted, not that Microsoft accepted a package.
 Use `product=gateway -f channel=development` for a beta flight request. Both
-Gateway destinations use the same protected `microsoft-store-gateway` environment
-and require release-manager approval; selecting Development never bypasses it.
+Gateway destinations use the same `microsoft-store-gateway` credential environment
+without a release-manager gate. Production submission requires the separate
+`release-evidence` gate.
 
 The source job checks the actual environment protection, published source,
 artifact identity, package identity/version, and bundle bytes without Store
@@ -39,7 +40,7 @@ Build qualification owns MSIX composition,
 architecture, reserved-version allocation, inventory, and installed-upgrade proof;
 the publisher does not rebuild or introduce another version-allocation policy.
 
-Only `@openclaw/release-managers-openclaw` can approve the product's environment.
+Only `@openclaw/release-managers-openclaw` can approve production via `release-evidence`.
 The approved job downloads the same artifact ID and rechecks current source,
 attempt, release, hash, and protection settings before requesting an OIDC assertion.
 It executes only central scripts pinned to the workflow commit, never scripts
@@ -48,8 +49,8 @@ product metadata, owns only its created draft, and never deletes an ambiguously
 accepted commit.
 
 The main-branch source review rule requires release-manager approval for changes
-to the publisher and other source. The Store environment separately requires
-approval of the selected product, source and package bytes before credential
+to the publisher and other source. The production gate separately requires
+approval of the selected production product, source and package bytes before credential
 use. The evidence workflows publish data-only pull requests through their
 existing repository token.
 
@@ -64,8 +65,8 @@ If Partner Center already has a pending submission for the destination (a
 draft, a submission in certification, or an unfinished rollout), the approved
 run submits nothing and records `status=blocked` with the pending submission ID.
 The publisher never replaces that submission. The run then requests the same
-release again, so a new run waits for approval; approve it once the pending
-submission is finished or deleted in Partner Center. It skips that request when
+release again; a production run requires approval again, while Development
+retries after five minutes without release-manager approval. It skips that request when
 a newer request for the product is already queued.
 
 ## Companion alpha Development flight
@@ -75,7 +76,9 @@ Configure repository variables `MSSTORE_COMPANION_DEVELOPMENT_FLIGHT_ID` and
 `MSSTORE_COMPANION_DEVELOPMENT_ENABLED` in `openclaw/releases`. Leave activation
 unset or `false` until manual qualification. The flight GUID must belong to the
 Companion product; it is never taken from the Gateway configuration or caller.
-Requests still require the protected `microsoft-store-companion` approval.
+Development requests do not require release-manager approval. Production requests
+require the separate `release-evidence` gate. Both retain the existing
+`microsoft-store-companion` credential environment and OIDC subject.
 
 The source must retain its unsigned `OpenClaw.msixbundle` and current-attempt
 `store-release-source-<attempt>` witness. Central validation binds the published
@@ -107,8 +110,8 @@ environment overrides or caller inputs:
   set to `true` to admit automated beta requests. Case variants of `true` work.
 
 After setup, use an explicit manual request with `channel=development` and
-`automatic=false` for qualification. It still validates the source and requires
-release-manager approval. Use the protected first-flight bootstrap below; ordinary publishing never adopts
+`automatic=false` for qualification. It still validates the source but does not
+require release-manager approval. Use the protected first-flight bootstrap below; ordinary publishing never adopts
 or deletes a foreign draft. Verify commit
 acceptance, certification, and an enrolled tester's real Store install/upgrade
 with retained data before activating automation. Neither an existing flight nor
@@ -132,8 +135,8 @@ sequence, with its existing installed-upgrade proof; the central publisher does
 not allocate another version or rebuild the bundle.
 
 The flight GUID, activation flag, source authority, and approved bytes are checked
-again after approval. Pausing automation or changing the flight while a request
-waits prevents that old approval from publishing. The publisher uses
+again before credential use. Pausing automation or changing the flight while a request
+waits prevents that request from publishing. The publisher uses
 [`flightPackages` and flight-scoped submissions](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-flight-submissions),
 preserves flight settings and foreign production drafts, and retains channel,
 flight GUID, and Microsoft commit acceptance in its receipt. No extra Store
@@ -141,23 +144,13 @@ identity, PAT, per-flight environment, or federation is required.
 
 ## Administrator cutover
 
-These are required settings, not changes applied by merging the YAML. Until the
-two environments have the exact required team/main/no-bypass protection, the
-publisher fails before credential use. Repository and cloud administrators must
-complete and read back the following cutover before enabling requests. The
-source-review ruleset is managed separately from this Store cutover.
-
-1. Verify `@openclaw/release-managers-openclaw` is team ID `16590423` and has
-   access to review deployments in `openclaw/releases`.
-2. Create/update both environments from `config/windows-store-environments.json`.
-   For each, create the single deployment branch policy `{ "name": "main",
-   "type": "branch" }` and remove other patterns. The templates allow an initiating
-   release manager to approve, matching Node's existing stable-promotion policy;
-   they still permit only the named team. Set prevent-self-review if a separate
-   deployment initiator/approver is desired. App-dispatched jobs do not by themselves
-   prove two distinct upstream humans.
+1. Keep all three environments main-only. On `release-evidence`, retain
+   release managers (team `16590423`) and prevent-self-review; disable admin bypass.
+2. Only after verifying the merged workflows and retiring old runs and reruns,
+   remove reviewers from the two product environments as shown in
+   `config/windows-store-environments.json`. Keep their OIDC subjects unchanged.
 3. Set `MSSTORE_TENANT_ID`, `MSSTORE_CLIENT_ID`, and `MSSTORE_APPLICATION_ID` as
-   variables in each corresponding environment. Preserve the existing separate
+   variables in each product environment. Preserve the existing separate
    Gateway and Companion Entra applications and Partner Center product roles.
    Keep GitHub App `2729701` / `GH_APP_PRIVATE_KEY` available to these central
    workflows, with the necessary installations. Reader tokens use only Actions
@@ -221,7 +214,7 @@ workflow suites for CI/workflow changes as described in the README.
 ## Recover a never-published Development flight
 
 Use `windows-store-flight-recovery.yml` on reviewed `main`, under the same
-product-specific release-manager environment, OIDC identity, and concurrency key
+production approval gate, product OIDC identity, and concurrency key
 as publication. It cannot upload packages, commit submissions, change tester
 membership, or write production submissions. Its run title identifies the exact
 operation, configured flight, draft, and existing tester group before approval.
@@ -267,7 +260,7 @@ gh workflow run windows-store-publish.yml --repo openclaw/releases --ref main \
 ```
 
 The initial ID appears in the run title and approval summary. It is accepted only
-for manual Development requests. After release-manager approval, the publisher
+for manual Development requests. On that explicit manual request, the publisher
 requires that exact pending ID, no published flight submission, and an empty
 `PendingCommit` draft for the configured flight. It updates that draft directly;
 it does not POST another submission or delete the initial draft on failure.
