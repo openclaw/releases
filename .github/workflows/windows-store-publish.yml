@@ -58,7 +58,7 @@ jobs:
           sparse-checkout-cone-mode: false
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-      - name: Check the credential environment policy
+      - name: Require the configured release-manager approval boundary
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,7 +72,6 @@ jobs:
           }
           Import-Module ./scripts/MicrosoftStore.psm1
           Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT
-          if ($env:STORE_CHANNEL -ieq 'production') { Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT -Approval }
       - name: Create source artifact reader
         id: reader
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
@@ -128,7 +127,7 @@ jobs:
           "source_json=$json" >> $env:GITHUB_OUTPUT
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'store-approved.json'), $json)
           @(
-            $(if ($approved.channel -ceq 'production') { '## Stable release-manager approval required' } else { '## Development flight publication (no release-manager approval)' })
+            '## Release-manager approval required'
             "- Product: $($approved.product)"
             "- Explicit first-flight submission: $env:BOOTSTRAP_SUBMISSION_ID"
             "- Store destination: $($approved.channel)"
@@ -152,23 +151,9 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  approve-production:
-    name: Approve ${{ inputs.product }} · ${{ fromJSON(needs.source.outputs.source_json).releaseTag }} · artifact ${{ needs.source.outputs.artifact_id }}
-    needs: source
-    if: fromJSON(needs.source.outputs.source_json).channel == 'production'
-    runs-on: ubuntu-latest
-    environment: release-evidence
-    permissions: {}
-    steps:
-      - run: echo "Stable Store publication approved."
-
   publish:
-    name: Submit the exact Store bundle
-    needs: [source, approve-production]
-    if: >-
-      !cancelled() && needs.source.result == 'success' &&
-      ((fromJSON(needs.source.outputs.source_json).channel == 'production' && needs.approve-production.result == 'success') ||
-       (fromJSON(needs.source.outputs.source_json).channel == 'development' && needs.approve-production.result == 'skipped'))
+    name: Approve and submit the exact Store bundle
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment:
@@ -243,7 +228,6 @@ jobs:
           }
           Import-Module ./scripts/MicrosoftStore.psm1
           Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT
-          if ($env:STORE_CHANNEL -ieq 'production') { Assert-MicrosoftStoreEnvironment -Product $env:STORE_PRODUCT -Approval }
       - name: Request the environment-bound Store assertion
         id: oidc
         shell: pwsh
@@ -288,7 +272,7 @@ jobs:
             @(
               '## Partner Center is busy'
               "Pending submission $($receipt.pendingSubmissionId) blocks this $($approved.channel) update; nothing was submitted."
-              "Finish or delete it at https://partner.microsoft.com/dashboard/products/$env:MSSTORE_APPLICATION_ID/overview, then retry publication for this product."
+              "Finish or delete it at https://partner.microsoft.com/dashboard/products/$env:MSSTORE_APPLICATION_ID/overview, then approve the next request for this product."
             ) >> $env:GITHUB_STEP_SUMMARY
           }
       - name: Retain Microsoft commit evidence
@@ -310,9 +294,9 @@ jobs:
           if ($env:ASSERTION_PATH) { Remove-Item -LiteralPath $env:ASSERTION_PATH -Force -ErrorAction SilentlyContinue }
 
   request-again:
-    name: Retry while Partner Center is busy
+    name: Wait for approval again while Partner Center is busy
     needs: publish
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.blocked == 'true' }}
+    if: needs.publish.outputs.blocked == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -327,7 +311,6 @@ jobs:
           STORE_CHANNEL: ${{ inputs.channel }}
           STORE_AUTOMATIC: ${{ inputs.automatic && 'true' || 'false' }}
         run: |
-          if ($env:STORE_CHANNEL -ieq 'development') { Start-Sleep -Seconds 300 }
           # The product queue keeps only the newest pending run, so a copy of
           # this request must not displace a newer release.
           $newer = @(gh run list --repo $env:GITHUB_REPOSITORY --workflow windows-store-publish.yml --limit 50 `

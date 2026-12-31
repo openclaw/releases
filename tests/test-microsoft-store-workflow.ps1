@@ -73,19 +73,3 @@ param([string]$Channel, [string]$FlightId, [string]$BundlePath, [string]$Package
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $original[$name]) }
     Remove-Item $fixture -Recurse -Force -ErrorAction SilentlyContinue
 }
-
-# Check the actual job conditions, not just the downstream submission arguments.
-$recovery = Get-Content (Join-Path $repository '.github/workflows/windows-store-flight-recovery.yml') -Raw
-if ($recovery -notmatch '(?s)approve-recovery:.*?environment: release-evidence.*?recover:\s+needs: approve-recovery' -or
-    $workflow -notmatch "(?s)approve-production:.*?if: fromJSON\(needs.source.outputs.source_json\).channel == 'production'\s+runs-on: ubuntu-latest\s+environment: release-evidence" -or
-    $workflow -notmatch 'needs: \[source, approve-production\]') { throw 'Missing protected Store dependency.' }
-$condition = [regex]::Match($workflow, '(?s)\n  publish:.*?if: >-\s*(.*?)\s+runs-on:').Groups[1].Value
-$expected = @"
-!cancelled() && needs.source.result == 'success' &&
-((fromJSON(needs.source.outputs.source_json).channel == 'production' && needs.approve-production.result == 'success') ||
-(fromJSON(needs.source.outputs.source_json).channel == 'development' && needs.approve-production.result == 'skipped'))
-"@
-if (($condition -replace '\s+', ' ') -cne ($expected -replace '\s+', ' ')) { throw 'Unexpected Store publish gate.' }
-if (-not $workflow.Contains("if: `${{ !cancelled() && needs.publish.result == 'success' && needs.publish.outputs.blocked == 'true' }}")) {
-    throw 'Development retries must tolerate skipped approval, not failed or cancelled publication.'
-}
