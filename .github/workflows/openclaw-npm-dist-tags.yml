@@ -27,6 +27,9 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  NPM_VERSION: "11.21.0"
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+  NPM_CONFIG_USERCONFIG: /dev/null
   NODE_VERSION: "24.22.1"
   OPENCLAW_REPOSITORY: openclaw/openclaw
 
@@ -35,8 +38,10 @@ jobs:
     needs: [promote_beta_to_latest, sync_stable_dist_tags]
     if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.mode == 'sync_beta_to_stable' || needs.promote_beta_to_latest.outputs.latest_published == 'true' || needs.sync_stable_dist_tags.outputs.latest_published == 'true') }}
     runs-on: ubuntu-latest
+    environment: npm-dist-tags
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Require main workflow ref for dist-tag sync
         env:
@@ -49,14 +54,14 @@ jobs:
           fi
 
       - name: Checkout trusted dist-tag tooling
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: scripts/release-npm-beta-floor.mjs
           sparse-checkout-cone-mode: false
 
       - name: Read official core and plugin package inventory
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: openclaw/openclaw
           ref: main
@@ -70,9 +75,17 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up npm for OIDC dist-tag writes
+        run: |
+          set -euo pipefail
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Missing GitHub OIDC URL}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing GitHub OIDC request token}"
+          npm install --global --ignore-scripts --no-audit --no-fund "npm@${NPM_VERSION}"
+          test "$(npm --version)" = "${NPM_VERSION}"
 
       - name: Validate latest release tag exists in public repo
         run: |
@@ -86,22 +99,8 @@ jobs:
             "refs/tags/v${release_version}" "refs/tags/v${release_version}^{}" >/dev/null
 
       - name: Enforce beta floor for core and published plugins
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
-            echo "Missing NPM_TOKEN secret." >&2
-            exit 1
-          fi
-          npm_userconfig="$(mktemp)"
-          trap 'rm -f "${npm_userconfig}"' EXIT
-          chmod 0600 "${npm_userconfig}"
-          printf '//registry.npmjs.org/:_authToken=%s\n' "${NODE_AUTH_TOKEN}" > "${npm_userconfig}"
-          export NPM_CONFIG_USERCONFIG="${npm_userconfig}"
-          export NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
-          unset NODE_AUTH_TOKEN
-          npm whoami >/dev/null
           {
             echo "## npm beta floor"
             echo
@@ -115,8 +114,10 @@ jobs:
   set_beta_prerelease:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'set_beta_prerelease' }}
     runs-on: ubuntu-latest
+    environment: npm-dist-tags
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Require main workflow ref
         env:
@@ -140,14 +141,14 @@ jobs:
           echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
       - name: Checkout trusted dist-tag tooling
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: scripts/release-npm-beta-floor.mjs
           sparse-checkout-cone-mode: false
 
       - name: Read the release tag's core and plugin package inventory
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: openclaw/openclaw
           ref: refs/tags/${{ inputs.tag }}
@@ -161,29 +162,24 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
 
+      - name: Set up npm for OIDC dist-tag writes
+        run: |
+          set -euo pipefail
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Missing GitHub OIDC URL}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing GitHub OIDC request token}"
+          npm install --global --ignore-scripts --no-audit --no-fund "npm@${NPM_VERSION}"
+          test "$(npm --version)" = "${NPM_VERSION}"
+
       - name: Point beta at the prerelease for core and published plugins
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_VERSION: ${{ env.RELEASE_VERSION }}
         run: |
           set -euo pipefail
-          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
-            echo "Missing NPM_TOKEN secret." >&2
-            exit 1
-          fi
-          npm_userconfig="$(mktemp)"
-          trap 'rm -f "${npm_userconfig}"' EXIT
-          chmod 0600 "${npm_userconfig}"
-          printf '//registry.npmjs.org/:_authToken=%s\n' "${NODE_AUTH_TOKEN}" > "${npm_userconfig}"
-          export NPM_CONFIG_USERCONFIG="${npm_userconfig}"
-          export NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
-          unset NODE_AUTH_TOKEN
-          npm whoami >/dev/null
           {
             echo "## npm beta prerelease selector"
             echo
@@ -199,8 +195,10 @@ jobs:
   promote_beta_to_latest:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'promote_beta_to_latest' }}
     runs-on: ubuntu-latest
+    environment: npm-dist-tags
     permissions:
       contents: read
+      id-token: write
     outputs:
       latest_published: ${{ steps.publish_latest.outputs.latest_published }}
     steps:
@@ -230,9 +228,17 @@ jobs:
           echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up npm for OIDC dist-tag writes
+        run: |
+          set -euo pipefail
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Missing GitHub OIDC URL}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing GitHub OIDC request token}"
+          npm install --global --ignore-scripts --no-audit --no-fund "npm@${NPM_VERSION}"
+          test "$(npm --version)" = "${NPM_VERSION}"
 
       - name: Validate public stable tag exists
         env:
@@ -268,15 +274,10 @@ jobs:
       - name: Promote beta to latest
         id: publish_latest
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_VERSION: ${{ env.RELEASE_VERSION }}
         run: |
           set -euo pipefail
-          npm_userconfig="$(mktemp)"
-          trap 'rm -f "${npm_userconfig}"' EXIT
-          chmod 0600 "${npm_userconfig}"
-          printf '//registry.npmjs.org/:_authToken=%s\n' "${NODE_AUTH_TOKEN}" > "${npm_userconfig}"
-          NPM_CONFIG_USERCONFIG="${npm_userconfig}" npm dist-tag add "openclaw@${RELEASE_VERSION}" latest
+          npm dist-tag add "openclaw@${RELEASE_VERSION}" latest
           echo "latest_published=true" >> "$GITHUB_OUTPUT"
           promoted_latest="$(npm view openclaw dist-tags.latest)"
           if [[ "${promoted_latest}" != "${RELEASE_VERSION}" ]]; then
@@ -303,8 +304,10 @@ jobs:
   sync_stable_dist_tags:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'sync_stable_dist_tags' }}
     runs-on: ubuntu-latest
+    environment: npm-dist-tags
     permissions:
       contents: read
+      id-token: write
     outputs:
       latest_published: ${{ steps.publish_latest.outputs.latest_published }}
     steps:
@@ -334,9 +337,17 @@ jobs:
           echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up npm for OIDC dist-tag writes
+        run: |
+          set -euo pipefail
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Missing GitHub OIDC URL}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing GitHub OIDC request token}"
+          npm install --global --ignore-scripts --no-audit --no-fund "npm@${NPM_VERSION}"
+          test "$(npm --version)" = "${NPM_VERSION}"
 
       - name: Validate public stable tag exists
         env:
@@ -364,15 +375,10 @@ jobs:
       - name: Sync stable dist-tags
         id: publish_latest
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_VERSION: ${{ env.RELEASE_VERSION }}
         run: |
           set -euo pipefail
-          npm_userconfig="$(mktemp)"
-          trap 'rm -f "${npm_userconfig}"' EXIT
-          chmod 0600 "${npm_userconfig}"
-          printf '//registry.npmjs.org/:_authToken=%s\n' "${NODE_AUTH_TOKEN}" > "${npm_userconfig}"
-          NPM_CONFIG_USERCONFIG="${npm_userconfig}" npm dist-tag add "openclaw@${RELEASE_VERSION}" latest
+          npm dist-tag add "openclaw@${RELEASE_VERSION}" latest
           echo "latest_published=true" >> "$GITHUB_OUTPUT"
 
           synced_latest="$(npm view openclaw dist-tags.latest)"
@@ -401,8 +407,10 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'promote_extended_stable' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: npm-dist-tags
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Validate extended-stable promotion request
         env:
@@ -423,9 +431,17 @@ jobs:
           echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+
+      - name: Set up npm for OIDC dist-tag writes
+        run: |
+          set -euo pipefail
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Missing GitHub OIDC URL}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing GitHub OIDC request token}"
+          npm install --global --ignore-scripts --no-audit --no-fund "npm@${NPM_VERSION}"
+          test "$(npm --version)" = "${NPM_VERSION}"
 
       - name: Verify extended-stable promotion target exists
         env:
@@ -448,22 +464,8 @@ jobs:
               });'
 
       - name: Promote and verify extended-stable npm tag
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
-            echo "Missing NPM_TOKEN secret." >&2
-            exit 1
-          fi
-          npm_userconfig="$(mktemp)"
-          trap 'rm -f "$npm_userconfig"' EXIT
-          chmod 0600 "$npm_userconfig"
-          printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$npm_userconfig"
-          export NPM_CONFIG_USERCONFIG="$npm_userconfig"
-          export NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
-          unset NODE_AUTH_TOKEN
-          npm whoami >/dev/null
           read_selector() {
             npm view openclaw dist-tags --json --prefer-online --fetch-retries=0 --fetch-timeout=15000 | node -e '
               let input = "";
