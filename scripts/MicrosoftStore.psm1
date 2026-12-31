@@ -24,21 +24,15 @@ function Invoke-StoreGitHubApi {
 function Assert-MicrosoftStoreEnvironment {
     param(
         [Parameter(Mandatory)][ValidateSet('gateway', 'companion', IgnoreCase = $false)][string]$Product,
-        [switch]$Approval,
         [scriptblock]$ApiInvoker = ${function:Invoke-StoreGitHubApi}
     )
     $config = Get-MicrosoftStoreProduct $Product
-    if ($Approval) { $config.environment = 'release-evidence' }
     $environment = & $ApiInvoker 'openclaw/releases' "environments/$($config.environment)"
     $rules = @($environment.protection_rules | Where-Object type -CEQ 'required_reviewers')
     $reviewers = @($rules | ForEach-Object { $_.reviewers })
-    if ($Approval) {
-        if ($rules.Count -ne 1 -or $reviewers.Count -ne 1 -or $reviewers[0].type -cne 'Team' -or
-            $reviewers[0].reviewer.id -ne 16590423 -or $environment.can_admins_bypass -ne $false) {
-            throw "Configure $($config.environment) with only the OpenClaw release-manager team and no administrator bypass."
-        }
-    } elseif ($rules.Count -ne 0 -or @($environment.protection_rules | Where-Object type -CEQ 'wait_timer').Count -ne 0) {
-        throw "Remove reviewer and wait-timer gates from $($config.environment); stable approval belongs to release-evidence."
+    if ($rules.Count -ne 1 -or $reviewers.Count -ne 1 -or $reviewers[0].type -cne 'Team' -or
+        $reviewers[0].reviewer.id -ne 16590423 -or $environment.can_admins_bypass -ne $false) {
+        throw "Configure $($config.environment) with only the OpenClaw release-manager team and no administrator bypass."
     }
     if ($environment.deployment_branch_policy.custom_branch_policies -ne $true -or
         $environment.deployment_branch_policy.protected_branches -ne $false) {
