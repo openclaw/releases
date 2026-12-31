@@ -157,7 +157,7 @@ function corePackageNames(sourceDir) {
 function packageNames(sourceDir) {
   const packages = new Set(["openclaw", ...corePackageNames(sourceDir)]);
   const extensions = resolve(sourceDir, "extensions");
-  // Read source manifests as data; never execute source code with the npm token.
+  // Read source manifests as data; never execute source code in the OIDC job.
   for (const entry of readdirSync(extensions, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const pkg = readJson(resolve(extensions, entry.name, "package.json"), { optional: true });

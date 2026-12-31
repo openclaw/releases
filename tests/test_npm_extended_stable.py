@@ -1,6 +1,7 @@
 """Run the actual promotion workflow shell against an isolated registry fixture."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -26,16 +27,11 @@ state = json.loads(state_path.read_text())
 a = sys.argv[1:]
 with open('calls', 'a') as f:
     f.write(json.dumps(a) + '\n')
-if a[0] == 'whoami' or a[:2] == ['dist-tag', 'add']:
-    config = pathlib.Path(os.environ['NPM_CONFIG_USERCONFIG'])
-    assert config.stat().st_mode & 0o777 == 0o600
-    assert config.read_text() == '//registry.npmjs.org/:_authToken=fixture-token\n'
+if a[:2] == ['dist-tag', 'add']:
+    assert os.environ['NPM_CONFIG_USERCONFIG'] == '/dev/null'
     assert os.environ['NPM_CONFIG_REGISTRY'] == 'https://registry.npmjs.org/'
     assert 'NODE_AUTH_TOKEN' not in os.environ
-    pathlib.Path('config-path').write_text(str(config))
-if a == ['whoami']:
-    print('fixture-user')
-elif a[0] == 'view' and a[2] == 'version':
+if a[0] == 'view' and a[2] == 'version':
     if state.get('missing_version'):
         sys.exit(1)
     version = state.get('version_response', os.environ['RELEASE_VERSION'])
@@ -63,8 +59,31 @@ else:
 '''
 
 
+class DistTagIdentityTests(unittest.TestCase):
+    def test_all_writers_use_only_oidc(self):
+        for forbidden in ('NPM_TOKEN', 'NODE_AUTH_TOKEN', '_authToken', 'npm whoami', 'secrets.'):
+            self.assertNotIn(forbidden, WORKFLOW)
+        self.assertIn('  NPM_CONFIG_USERCONFIG: /dev/null', WORKFLOW)
+        self.assertIn('  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/', WORKFLOW)
+        self.assertIn('  NPM_VERSION: "11.21.0"', WORKFLOW)
+        for mode in ('sync_beta_to_stable', 'set_beta_prerelease', 'promote_beta_to_latest',
+                     'sync_stable_dist_tags', 'promote_extended_stable'):
+            with self.subTest(mode=mode):
+                job = re.split(r'\n  [a-z_]+:\n', WORKFLOW.split(f'\n  {mode}:\n', 1)[1], maxsplit=1)[0]
+                self.assertIn('environment: npm-dist-tags', job)
+                self.assertIn('id-token: write', job)
+                setup = script('Set up npm for OIDC dist-tag writes', job)
+                self.assertIn('"npm@${NPM_VERSION}"', setup)
+                for missing in ('ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL'):
+                    env = dict(ACTIONS_ID_TOKEN_REQUEST_TOKEN='fixture', ACTIONS_ID_TOKEN_REQUEST_URL='fixture')
+                    del env[missing]
+                    result = subprocess.run(['bash', '-c', setup], env=env, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Missing GitHub OIDC', result.stderr)
+
+
 class ExtendedStablePromotionTests(unittest.TestCase):
-    def run_workflow(self, tag='v2026.6.35', ref='refs/heads/main', token='fixture-token', **changes):
+    def run_workflow(self, tag='v2026.6.35', ref='refs/heads/main', **changes):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             bin_dir = root / 'bin'
@@ -88,10 +107,9 @@ class ExtendedStablePromotionTests(unittest.TestCase):
                        GITHUB_ENV=str(root / 'github-env'), GITHUB_STEP_SUMMARY=str(root / 'summary'),
                        MISSING_GIT_TAG='1' if changes.get('missing_git_tag') else '0')
             env.pop('NODE_AUTH_TOKEN', None)
-            env.pop('NPM_CONFIG_USERCONFIG', None)
+            env['NPM_CONFIG_USERCONFIG'] = '/dev/null'
+            env['NPM_CONFIG_REGISTRY'] = 'https://registry.npmjs.org/'
             for step in STEPS:
-                if step == STEPS[-1]:
-                    env['NODE_AUTH_TOKEN'] = token
                 result = subprocess.run(['bash', '-c', script(step)], cwd=root, env=env,
                                         capture_output=True, text=True, timeout=30)
                 if result.returncode:
@@ -101,8 +119,6 @@ class ExtendedStablePromotionTests(unittest.TestCase):
                         key, value = line.split('=', 1)
                         env[key] = value
             calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()] if (root / 'calls').exists() else []
-            if (root / 'config-path').exists():
-                self.assertFalse(Path((root / 'config-path').read_text()).exists(), 'npm credentials not cleaned up')
             return (result, json.loads((root / 'state.json').read_text()), calls,
                     (root / 'summary').read_text() if (root / 'summary').exists() else '')
 
@@ -114,7 +130,7 @@ class ExtendedStablePromotionTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(state['tags'], {'latest': '2026.9.4', 'beta': '2026.9.5-beta.1',
                                                     'alpha': '2026.9.5-alpha.1', 'extended-stable': tag[1:]})
-                    writes = [a for a in calls if a[0] != 'view' and a[0] != 'whoami']
+                    writes = [a for a in calls if a[0] != 'view']
                     self.assertEqual(writes, [['dist-tag', 'add', 'openclaw@' + tag[1:], 'extended-stable']])
                     self.assertIn('Result: verified', summary)
                     self.assertIn('2026.7.33', summary)
@@ -136,9 +152,9 @@ class ExtendedStablePromotionTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
 
-    def test_missing_target_and_credentials_fail_before_write(self):
+    def test_missing_target_fails_before_write(self):
         for changes in ({'missing_git_tag': True}, {'missing_version': True},
-                        {'version_response': '2026.7.33'}, {'token': ''}):
+                        {'version_response': '2026.7.33'}):
             with self.subTest(changes=changes):
                 result, _, calls, _ = self.run_workflow(**changes)
                 self.assertNotEqual(result.returncode, 0)
@@ -189,10 +205,8 @@ elif args == ['view', 'openclaw', 'dist-tags.latest']:
 elif args == ['view', 'openclaw@2026.9.6', 'version']:
     sys.exit(int(os.environ['TEST_MISSING']))
 elif args == ['dist-tag', 'add', 'openclaw@2026.9.6', 'latest']:
-    config = pathlib.Path(os.environ['NPM_CONFIG_USERCONFIG'])
-    assert config.stat().st_mode & 0o777 == 0o600
-    assert config.read_text() == '//registry.npmjs.org/:_authToken=fixture-token\n'
-    pathlib.Path('config-path').write_text(str(config))
+    assert os.environ['NPM_CONFIG_USERCONFIG'] == '/dev/null'
+    assert 'NODE_AUTH_TOKEN' not in os.environ
     pathlib.Path('latest').write_text('2026.9.6')
     pathlib.Path('write').write_text(' '.join(args))
 else:
@@ -204,15 +218,14 @@ else:
             env = dict(os.environ, PATH=td + os.pathsep + os.environ['PATH'],
                        WORKFLOW_REF=ref, RELEASE_TAG='v2026.9.6', RELEASE_VERSION='2026.9.6',
                        OPENCLAW_REPOSITORY='openclaw/openclaw', TEST_BETA=beta,
-                       TEST_MISSING=str(int(missing)), NODE_AUTH_TOKEN='fixture-token',
+                       TEST_MISSING=str(int(missing)), NPM_CONFIG_USERCONFIG='/dev/null',
                        GITHUB_ENV=str(root / 'env'), GITHUB_OUTPUT=str(root / 'output'))
+            env.pop('NODE_AUTH_TOKEN', None)
             for step in steps:
                 result = subprocess.run(['bash', '-c', script(step, job)], cwd=root,
                                         env=env, capture_output=True, text=True, timeout=30)
                 if result.returncode:
                     break
-            if (root / 'config-path').exists():
-                self.assertFalse(Path((root / 'config-path').read_text()).exists())
             return result, (root / 'latest').read_text(), (root / 'write').exists()
 
     def test_existing_beta_promotes_without_republishing(self):

@@ -81,6 +81,24 @@ HTTP 404 and 5xx responses up to six times, waiting 10, 20, 30, 45, and 60 secon
 and other non-transient failures stop immediately; a successful response must
 still match the requested tag before assets can be uploaded.
 
+### Configure npm dist-tag authentication
+
+Before enabling writes, create the `npm-dist-tags` GitHub environment in
+`openclaw/releases` and restrict deployments to the `main` branch (no tags).
+The scheduled floor also uses this environment; required reviewers will pause it.
+
+For `openclaw`, each published companion package, and each official npm plugin,
+add a separate [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/)
+for GitHub Actions: owner `openclaw`, repository `releases`, workflow filename
+`openclaw-npm-dist-tags.yml`, environment `npm-dist-tags`. Enable **Allow npm dist-tag**
+only. Keep the existing package publication publishers unchanged. Include this
+setup when onboarding a new package.
+
+The pinned npm CLI exchanges GitHub OIDC identity per package during tag writes.
+There is no npm secret fallback. A no-op run does not prove write access. If a
+package rejects a write, check its publisher settings and read back the affected
+selectors before retrying; earlier writes may already have succeeded.
+
 ### Promote a validated beta to npm latest
 
 After the exact final release has passed stable/full validation, including soak
@@ -132,7 +150,7 @@ Choosing an older version performs a rollback through the same promotion action.
 eligibility rules do not apply to an already-published target; the channel/patch
 boundary still applies.
 
-It uses this repository's existing `NPM_TOKEN`, writes only
+It uses the dist-tag trusted publisher, writes only
 `openclaw@<version>`'s `extended-stable` dist-tag, and records the previous and
 requested versions in the run summary. An already-correct selector is a no-op.
 Readback retries allow five minutes of wait time; the write is never retried
