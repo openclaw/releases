@@ -53,7 +53,112 @@ def step_environment(source, name, context):
             for key, value in re.findall(r'^          ([A-Z_]+): (.*)$', header, re.MULTILINE)}
 
 
+def recovery_helpers(root, extensions):
+    """Execute real interpreters while recording the source helper's boundary."""
+    scripts = root / 'scripts/lib'
+    scripts.mkdir(parents=True, exist_ok=True)
+    fixtures = {
+        'mjs': '''import fs from 'node:fs';
+const args = process.argv.slice(2);
+fs.appendFileSync('helper-calls.jsonl', JSON.stringify({runtime: 'mjs', args}) + '\\n');
+console.log('mjs stdout');
+console.error('mjs stderr');
+process.exit(Number(process.env[`HELPER_${args[0].toUpperCase()}_EXIT`] || 0));
+''',
+        'py': '''import json, os, sys
+args = sys.argv[1:]
+with open('helper-calls.jsonl', 'a') as calls:
+    calls.write(json.dumps(dict(runtime='py', args=args)) + '\\n')
+print('py stdout')
+print('py stderr', file=sys.stderr)
+sys.exit(int(os.environ.get(f'HELPER_{args[0].upper()}_EXIT', '0')))
+''',
+    }
+    for extension in extensions:
+        (scripts / f'mac-notarization-recovery.{extension}').write_text(fixtures[extension])
+
+
 class MacOSWorkflowTests(unittest.TestCase):
+    def test_recovery_selector_preserves_arguments_streams_and_exit_without_retry(self):
+        for extensions, command, exit_code in product(
+                [('mjs',), ('py',), ('mjs', 'py'), ()], ['verify', 'seal'], [0, 37]):
+            with self.subTest(extensions=extensions, command=command, exit_code=exit_code), tempfile.TemporaryDirectory() as td:
+                root = Path(td) / 'source'
+                root.mkdir()
+                (Path(td) / 'release-tools').symlink_to(ROOT, target_is_directory=True)
+                recovery_helpers(root, extensions)
+                checkpoint = root / 'checkpoint with spaces'
+                checkpoint.mkdir()
+                manifest = checkpoint / 'manifest.json'
+                manifest.write_bytes(b'{"unchanged":true}\n')
+                args = [command, checkpoint.name, '', 'source sha', 'version\nline', '--flag', '*']
+                result = subprocess.run(['/bin/bash', '../release-tools/scripts/run-macos-notarization-recovery.sh', *args],
+                                        cwd=root, env=dict(os.environ, **{f'HELPER_{command.upper()}_EXIT': str(exit_code)}),
+                                        capture_output=True, text=True)
+                self.assertEqual(manifest.read_bytes(), b'{"unchanged":true}\n')
+                calls = root / 'helper-calls.jsonl'
+                if extensions:
+                    runtime = extensions[0]
+                    self.assertEqual(result.returncode, exit_code, result.stderr)
+                    self.assertEqual(result.stdout, f'{runtime} stdout\n')
+                    self.assertEqual(result.stderr, f'{runtime} stderr\n')
+                    self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()],
+                                     [dict(runtime=runtime, args=args)])
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn('no notarization recovery helper', result.stderr)
+                    self.assertFalse(calls.exists())
+
+    def test_both_checkpoint_preservation_steps_stop_on_helper_failure(self):
+        source = workflow('openclaw-macos-variant.yml')
+        for job, extensions, failure in product(
+                ['build_and_sign', 'notarize_and_package'], [('mjs',), ('py',), ('mjs', 'py'), ()],
+                ['', 'verify', 'seal']):
+            with self.subTest(job=job, extensions=extensions, failure=failure), tempfile.TemporaryDirectory() as td:
+                root = Path(td) / 'source'
+                root.mkdir()
+                (Path(td) / 'release-tools').symlink_to(ROOT, target_is_directory=True)
+                recovery_helpers(root, extensions)
+                (root / 'package.json').write_text('{"version":"2026.8.2"}')
+                git = root / 'git'
+                git.write_text('#!/bin/sh\nprintf "%s\\n" ' + 'a' * 40 + '\n')
+                git.chmod(0o755)
+                checkpoint = root / 'dist/macos-notarization-recovery'
+                checkpoint.mkdir(parents=True)
+                for name in ['manifest.json', 'app.zip', 'app.dmg', 'app-submission.json',
+                             'sparkle-tools.zip', 'workflow-release.json']:
+                    (checkpoint / name).write_bytes(b'original checkpoint bytes\n')
+                before = {path.name: path.read_bytes() for path in checkpoint.iterdir()}
+                body = source.split(f'  {job}:\n', 1)[1]
+                script = step_script(body, 'Preserve notarization recovery checkpoint')
+                result = subprocess.run(['/bin/bash', '-e', '-o', 'pipefail', '-c', script + '\ntouch continued\n'],
+                                        cwd=root, env=dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}',
+                                                 HELPER_VERIFY_EXIT='19' if failure == 'verify' else '0',
+                                                 HELPER_SEAL_EXIT='23' if failure == 'seal' else '0',
+                                                 RELEASE_TAG='v2026.8.2', SMOKE_TEST_ONLY='false',
+                                                 GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', GITHUB_SHA='b' * 40),
+                                        capture_output=True, text=True)
+                expected_exit = 1 if not extensions else {'': 0, 'verify': 19, 'seal': 23}[failure]
+                self.assertEqual(result.returncode, expected_exit, result.stderr)
+                self.assertEqual((root / 'continued').exists(), expected_exit == 0)
+                after = {path.name: path.read_bytes() for path in checkpoint.iterdir()}
+                if not extensions or failure == 'verify':
+                    self.assertEqual(after, before)
+                else:
+                    self.assertEqual(json.loads(after.pop('workflow-release.json')), {
+                        'releaseTag': 'v2026.8.2', 'sourceSha': 'a' * 40, 'producerRunId': 123,
+                        'producerRunAttempt': 2, 'producerWorkflowSha': 'b' * 40,
+                        'preflightOnly': True, 'smokeTestOnly': False})
+                    before.pop('workflow-release.json')
+                    self.assertEqual(after, before)
+                calls = root / 'helper-calls.jsonl'
+                expected = [dict(runtime=extensions[0], args=['verify', 'dist/macos-notarization-recovery',
+                                                            'a' * 40, '2026.8.2'])] if extensions else []
+                if extensions and failure != 'verify':
+                    expected.append(dict(runtime=extensions[0], args=['seal', 'dist/macos-notarization-recovery']))
+                self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else [], expected)
+
     def test_variant_chain_has_no_sibling_build_barrier_and_collection_requires_success(self):
         # Inspect the delivered DAG, not the flattened script fixture below.
         publish = (ROOT / '.github/workflows/openclaw-macos-publish.yml').read_text()
@@ -71,6 +176,13 @@ class MacOSWorkflowTests(unittest.TestCase):
         for job in [build, notarize]:
             self.assertIn("include: ${{ fromJSON(format('[{0}]', inputs.variant_json)) }}", job)
             self.assertIn('runs-on: xcode-27', job)
+            checkout = step_source(job, 'Checkout release verification tools')
+            self.assertIn('ref: ${{ github.sha }}', checkout)
+            self.assertIn('path: release-tools', checkout)
+            self.assertIn('persist-credentials: false', checkout)
+            self.assertIn('node-version: ${{ env.NODE_VERSION }}', step_source(job, 'Setup Node.js'))
+        for job, checkout in [(build, 'Checkout pinned public source'), (notarize, 'Checkout checkpoint source')]:
+            self.assertIn('git -C source checkout --detach "$SOURCE_SHA"', step_script(job, checkout))
         collector = publish.split('  collect_preflight_artifacts:\n', 1)[1].split('  promote_release_artifacts:', 1)[0]
         self.assertIn('needs: [prepare, prepare_variants]', collector)
         self.assertIn("needs.prepare_variants.result == 'success'", collector)
@@ -684,22 +796,22 @@ if command == 'release:openclaw:npm:check' and not pathlib.Path('dist/control-ui
                  ({}, {'version': '2026.8.1'}, '', False), ({}, {'skipDmg': True}, '', False),
                  ({}, {}, 'wrong-feed', False), ({}, {}, 'missing-plist', False),
                  ({}, {}, 'missing-checkpoint', False), ({}, {}, 'missing-app', False),
-                 ({}, {}, 'hash-rejection', False)]
-        for variant, (envelope_changes, manifest_changes, failure, accepted) in product(
-                ['universal', 'arm64', 'x86_64'], cases):
+                 ({}, {}, 'hash-rejection', False), ({}, {}, 'no-resume-interface', False)]
+        for variant, extensions, (envelope_changes, manifest_changes, failure, accepted) in product(
+                ['universal', 'arm64', 'x86_64'], [('mjs',), ('py',), ('mjs', 'py'), ()], cases):
             with self.subTest(variant=variant, envelope=envelope_changes, manifest=manifest_changes,
-                              failure=failure), tempfile.TemporaryDirectory() as td:
-                root = Path(td)
-                (root / 'scripts/lib').mkdir(parents=True)
+                              failure=failure, extensions=extensions), tempfile.TemporaryDirectory() as td:
+                root = Path(td) / 'source'
+                root.mkdir()
+                (Path(td) / 'release-tools').symlink_to(ROOT, target_is_directory=True)
+                recovery_helpers(root, extensions)
+                accepted = accepted and bool(extensions)
                 package = root / 'scripts/package-mac-dist.sh'
-                package.write_text('#!/bin/sh\n# --resume-notarization\ntouch packager-called\n')
+                interface = '' if failure == 'no-resume-interface' else '# --resume-notarization\n'
+                package.write_text(f'#!/bin/sh\n{interface}touch packager-called\n')
                 package.chmod(0o755)
                 # The core helper owns SHA-256 verification. Its rejection must
                 # propagate before the workflow reads metadata or calls packaging.
-                (root / 'scripts/lib/mac-notarization-recovery.py').write_text('''import os, pathlib, sys
-pathlib.Path('verified').touch()
-sys.exit(19 if os.environ['FAIL_CHECKPOINT_HASH'] == '1' else 0)
-''')
                 (root / 'package.json').write_text(json.dumps({'version': '2026.8.2'}))
                 checkpoint = root / 'dist/macos-notarization-recovery'
                 checkpoint.mkdir(parents=True)
@@ -726,17 +838,24 @@ sys.exit(19 if os.environ['FAIL_CHECKPOINT_HASH'] == '1' else 0)
                 result = subprocess.run(['/bin/bash', '-e', '-o', 'pipefail', '-c',
                                          script + '\nscripts/package-mac-dist.sh --resume-notarization\n'], cwd=root,
                                         env=dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}',
-                                                 RUNNER_TEMP=td, RELEASE_TAG='v2026.8.2',
+                                                 RUNNER_TEMP=str(root), RELEASE_TAG='v2026.8.2',
                                                  PRETAG_SOURCE_SHA='', SMOKE_TEST_ONLY='false', MANUAL_RECOVERY='true',
                                                  EXPECTED_FEED_URL=feed,
-                                                 FAIL_CHECKPOINT_HASH='1' if failure == 'hash-rejection' else '0',
+                                                 HELPER_VERIFY_EXIT='19' if failure == 'hash-rejection' else '0',
                                                  PUBLIC_RELEASE_BRANCH='release/2026.8.2'),
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
                 self.assertEqual((root / 'packager-called').exists(), accepted)
                 self.assertEqual({path.name: path.read_bytes() for path in checkpoint.iterdir()}, before)
-                if accepted:
-                    self.assertTrue((root / 'verified').exists())
+                calls = root / 'helper-calls.jsonl'
+                if accepted or (extensions and failure == 'hash-rejection'):
+                    self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [
+                        dict(runtime=extensions[0], args=['verify', 'dist/macos-notarization-recovery',
+                                                         source_sha, '2026.8.2'])])
+                if extensions and failure == 'hash-rejection':
+                    self.assertEqual(result.returncode, 19)
+                if not extensions or failure == 'no-resume-interface':
+                    self.assertFalse(calls.exists())
 
     def test_native_runtime_is_built_before_tests_and_source_bound(self):
         source = workflow('openclaw-macos-validate.yml')
