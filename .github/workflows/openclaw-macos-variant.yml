@@ -436,7 +436,7 @@ jobs:
         run: |
           set -euo pipefail
           checkpoint=dist/macos-notarization-recovery
-          python3 scripts/lib/mac-notarization-recovery.py verify "$checkpoint" \
+          bash ../release-tools/scripts/run-macos-notarization-recovery.sh verify "$checkpoint" \
             "$(git rev-parse HEAD)" "$(node -p "require('./package.json').version")" >/dev/null
           if [[ ! -f "$checkpoint/sparkle-tools.zip" ]]; then
             tool=""
@@ -460,7 +460,7 @@ jobs:
             producerWorkflowSha: process.env.GITHUB_SHA, preflightOnly: true, smokeTestOnly: process.env.SMOKE_TEST_ONLY === 'true' };
           fs.writeFileSync('dist/macos-notarization-recovery/workflow-release.json', `${JSON.stringify(data, null, 2)}\n`);
           NODE
-          python3 scripts/lib/mac-notarization-recovery.py seal "$checkpoint"
+          bash ../release-tools/scripts/run-macos-notarization-recovery.sh seal "$checkpoint"
 
       - &upload_checkpoint
         name: Upload notarization recovery checkpoint
@@ -971,7 +971,7 @@ jobs:
           EXPECTED_FEED_URL: ${{ matrix.feed_url }}
         run: |
           set -euo pipefail
-          if [[ ! -f scripts/lib/mac-notarization-recovery.py ]] || ! grep -Fq -- '--resume-notarization' scripts/package-mac-dist.sh; then
+          if [[ ! -f scripts/lib/mac-notarization-recovery.mjs && ! -f scripts/lib/mac-notarization-recovery.py ]] || ! grep -Fq -- '--resume-notarization' scripts/package-mac-dist.sh; then
             echo "Selected source does not support notarization recovery. Refusing to rebuild; use source containing the recovery interface." >&2
             exit 1
           fi
@@ -1009,7 +1009,7 @@ jobs:
             throw new Error('Recovery checkpoint source, version or release packaging flags mismatch');
           }
           NODE
-          python3 scripts/lib/mac-notarization-recovery.py verify dist/macos-notarization-recovery \
+          bash ../release-tools/scripts/run-macos-notarization-recovery.sh verify dist/macos-notarization-recovery \
             "$(git rev-parse HEAD)" "$(node -p "require('./package.json').version")" >/dev/null
           if [[ "$MANUAL_RECOVERY" != true ]]; then
             [[ -f dist/macos-notarization-recovery/app.dmg ]] || { echo "Build checkpoint lacks signed DMG." >&2; exit 1; }
@@ -1059,7 +1059,7 @@ jobs:
         run: |
           set -euo pipefail
           checkpoint=dist/macos-notarization-recovery
-          python3 scripts/lib/mac-notarization-recovery.py verify "$checkpoint" \
+          bash ../release-tools/scripts/run-macos-notarization-recovery.sh verify "$checkpoint" \
             "$(git rev-parse HEAD)" "$(node -p "require('./package.json').version")" >/dev/null
           if [[ ! -f "$checkpoint/sparkle-tools.zip" ]]; then
             tool=""
@@ -1083,7 +1083,7 @@ jobs:
             producerWorkflowSha: process.env.GITHUB_SHA, preflightOnly: true, smokeTestOnly: process.env.SMOKE_TEST_ONLY === 'true' };
           fs.writeFileSync('dist/macos-notarization-recovery/workflow-release.json', `${JSON.stringify(data, null, 2)}\n`);
           NODE
-          python3 scripts/lib/mac-notarization-recovery.py seal "$checkpoint"
+          bash ../release-tools/scripts/run-macos-notarization-recovery.sh seal "$checkpoint"
 
       - *upload_checkpoint
       - *write_resume_index
